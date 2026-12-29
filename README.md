@@ -28,4 +28,4 @@ The release signature is checked by the launcher. Windows may still show an unkn
 - The standard pack includes [Map 1.3.0 by newman55](https://www.nexusmods.com/subnauticabelowzero/mods/15) with its original files unchanged.
 - The launcher loads the [Tech Pistol artwork by MrPurple6411](https://github.com/MrPurple6411/My-Subnautica-Mods/tree/d1504763a3631bae73f5031bc50e5c4924532798/TechPistol), based on the original mod by Coticvo. License notices ship with the launcher.
 
-This repository hosts launcher releases. The source archives GitHub creates automatically contain the documentation.
+This repository hosts launcher releases. The source archives GitHub creates automatically contain documentation and the update receipt.

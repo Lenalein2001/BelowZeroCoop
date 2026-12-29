@@ -1,0 +1,5 @@
+<Project>
+  <ItemGroup>
+    <EmbeddedResource Include="$(MSBuildThisFileDirectory)Pistol\TechPistol.mesh" LogicalName="BelowZeroMods.TechPistol.mesh" />
+  </ItemGroup>
+</Project>

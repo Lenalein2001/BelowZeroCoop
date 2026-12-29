@@ -1,0 +1,158 @@
+// Runs in a separate process under the disposable Unified directory.
+// Exercise the signed release's own helper. Substitute only the HTTP response.
+using System;
+using System.IO;
+using System.Linq;
+using System.Net;
+using System.Reflection;
+using System.Collections.Generic;
+
+internal static class StartupUpdates
+{
+    const BindingFlags Internal=BindingFlags.Static|BindingFlags.NonPublic;
+    const string Releases="https://github.com/Lenalein2001/BelowZeroCoop-Releases/releases/";
+    const string Latest="https://raw.githubusercontent.com/Lenalein2001/BelowZeroCoop-Releases/main/BelowZeroCoop.receipt";
+    static int checks, calls;
+    static MethodInfo check;
+    static byte[] image, receipt, prior;
+    static string label;
+    static string mode;
+    static List<string> progress=new List<string>();
+
+    static void Require(bool ok,string name)
+    {
+        if(!ok)throw new Exception("Startup test failed on "+name);
+        checks++;
+    }
+
+    static byte[] Get(string url,int size,int limit)
+    {
+        calls++;
+        if(calls==1)
+        {
+            Require(url==Latest && size==440 && limit<=6000,"anonymous receipt request");
+            if(mode=="offline")throw new WebException();
+            if(mode=="timeout")throw new TimeoutException();
+            if(mode=="older")return prior;
+            if(mode=="short")return new byte[439];
+            if(mode=="oversize")return new byte[441];
+            var bytes=(byte[])receipt.Clone();
+            if(mode=="bad")bytes[439]^=1;
+            return bytes;
+        }
+        Require(calls==2 && url==Releases+"download/v"+label+"/BelowZeroCoop-"+label+".exe" &&
+            size==image.Length && limit<=90000,"versioned payload request");
+        if(mode=="interrupted")throw new EndOfStreamException();
+        if(mode=="timeout-body")throw new TimeoutException();
+        if(mode=="wrong-body")return new byte[image.Length-1];
+        var copy=(byte[])image.Clone();
+        if(mode=="changed")copy[15]^=1;
+        if(mode=="swapped")copy[image.Length-1]^=1;
+        return copy;
+    }
+
+    static void Test(int version,string response,string expected,int count,bool retry=false)
+    {
+        mode=response;
+        calls=0;
+        progress.Clear();
+        var result=(string)check.Invoke(null,new object[]{version,new Action<string>(progress.Add),
+            retry,new Func<string,int,int,byte[]>(Get)});
+        Require(result==expected && calls==count,response+" expected "+expected+" received "+result+" calls="+calls);
+        if(count>0)Require(progress.First().Contains("Checking"),"progress on "+response);
+        if(count==2)Require(progress[1].Contains(label),"version progress");
+    }
+
+    static bool Allowed(MethodInfo method,string url)
+    {
+        return (bool)method.Invoke(null,new object[]{new Uri(url,UriKind.Absolute)});
+    }
+
+    static int Main(string[] args)
+    {
+        try
+        {
+            var root=Path.GetFullPath(args[2]);
+            Require(Path.GetFullPath(Environment.GetEnvironmentVariable("LOCALAPPDATA"))==Path.Combine(root,"l") &&
+                root.StartsWith(Path.Combine(Path.GetTempPath(),"CodexTaskScratch")+Path.DirectorySeparatorChar,StringComparison.OrdinalIgnoreCase),
+                "scratch path");
+            var home=Path.Combine(root,"l","BelowZeroCoopMods");
+            var pending=Path.Combine(home,"Updates","Pending.bzu");
+            var active=Path.Combine(home,"Updates","Active.receipt");
+            var attempt=Path.Combine(home,"Updates","Attempt.sha256");
+            Require(!Directory.Exists(home),"clean room");
+            image=File.ReadAllBytes(args[0]);
+            receipt=image.Skip(image.Length-440).ToArray();
+            var old=File.ReadAllBytes(args[1]);
+            prior=old.Skip(old.Length-440).ToArray();
+            var current=BitConverter.ToInt32(receipt,16);
+            var older=BitConverter.ToInt32(prior,16);
+            label=AssemblyName.GetAssemblyName(args[0]).Version.ToString(3);
+            var app=Assembly.Load(image);
+            Assembly helper;
+            using(var src=app.GetManifestResourceStream("Sync"))
+            using(var dest=new MemoryStream())
+            {
+                src.CopyTo(dest);
+                helper=Assembly.Load(dest.ToArray());
+            }
+            var feed=helper.GetType("BelowZeroMods.ReleaseChannel",true);
+            check=helper.GetType("BelowZeroMods.GuestSetup",true).GetMethod("CheckRelease",Internal);
+            var allowed=feed.GetMethod("Allowed",Internal);
+            var transient=feed.GetMethod("Transient",Internal);
+            foreach(var code in new[]{WebExceptionStatus.Timeout,WebExceptionStatus.ReceiveFailure,WebExceptionStatus.TrustFailure,WebExceptionStatus.RequestCanceled})
+                Require((bool)transient.Invoke(null,new object[]{new WebException("test",code)})==
+                    (code==WebExceptionStatus.Timeout || code==WebExceptionStatus.ReceiveFailure),"retry policy");
+            foreach(string address in new[]{Latest,
+                "https://release-assets.githubusercontent.com/github-production-release-asset/1?download=1",
+                "https://objects.githubusercontent.com/asset"})
+                Require(Allowed(allowed,address),"trusted route");
+            foreach(string address in new[]{"http://github.com/Lenalein2001/BelowZeroCoop-Releases/releases/",
+                "https://github.com/other/releases/download/v1/bad.exe","https://release-assets.githubusercontent.com.wrong.invalid/a",
+                "https://user@release-assets.githubusercontent.com/a","https://127.0.0.1/","file:///C:/bad",
+                "https://objects.githubusercontent.com:8080/a",Releases+"../issues","https://github.com.evil.invalid/",
+                Latest+".exe","https://raw.githubusercontent.com/other/repo/main/BelowZeroCoop.receipt"})
+                Require(!Allowed(allowed,address),"blocked redirect");
+            var read=feed.GetMethod("ReadExact",Internal);
+            foreach(int length in new[]{439,440,441})
+            {
+                bool accepted=false;
+                try
+                {
+                    using(var stream=new MemoryStream(new byte[length]))
+                        accepted=((byte[])read.Invoke(null,new object[]{stream,440})).Length==440;
+                }
+                catch(TargetInvocationException ex)
+                {
+                    if(!(ex.InnerException is EndOfStreamException || ex.InnerException is InvalidDataException))throw;
+                }
+                Require(accepted==(length==440),"strict stream bounds");
+            }
+            Test(current,"current","current",1);
+            Test(current,"older","ahead",1);
+            Test(older,"offline","unavailable",1);
+            Test(older,"timeout","unavailable",1);
+            Test(older,"timeout-body","unavailable",2);
+            foreach(string bad in new[]{"bad","short","oversize"})Test(older,bad,"invalid",1);
+            foreach(string bad in new[]{"changed","swapped","interrupted","wrong-body"})Test(older,bad,"invalid",2);
+            Require(!File.Exists(pending) && !File.Exists(active) && !File.Exists(attempt),"failures cannot activate or stage");
+            Directory.CreateDirectory(Path.GetDirectoryName(active));
+            File.WriteAllBytes(active,prior);
+            Test(older,"good","staged",2);
+            Require(File.ReadAllBytes(pending).SequenceEqual(image) && File.ReadAllBytes(active).SequenceEqual(prior),
+                "stage exact bytes and preserve active");
+            Test(older,"already staged","local",0);
+            Test(current,"activating","local",0);
+            File.WriteAllText(attempt,BitConverter.ToString(receipt,24,32).Replace("-",""));
+            Test(older,"failed activation","tried",1);
+            Require(File.Exists(attempt),"no automatic retry loop");
+            Test(older,"user retry","staged",2,true);
+            Require(!File.Exists(attempt) && File.ReadAllBytes(pending).SequenceEqual(image),"explicit retry");
+            File.WriteAllBytes(active,receipt);
+            Test(older,"newer active","local",0);
+            Console.WriteLine("PASS startup updates ("+checks+" checks), signed release, current, downgrade, redirects, offline, timeout, tampering, retry and handoff");
+            return 0;
+        }
+        catch(Exception ex){Console.Error.WriteLine(ex);return 1;}
+    }
+}

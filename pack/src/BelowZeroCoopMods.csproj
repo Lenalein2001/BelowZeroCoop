@@ -1,0 +1,16 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <Import Project="Game.props" />
+  <PropertyGroup>
+    <DefineConstants>$(DefineConstants);COOP</DefineConstants>
+  </PropertyGroup>
+  <ItemGroup>
+    <Reference Include="$(BepDir)\core\Mono.Cecil.dll" Private="false" />
+    <ProjectReference Include="BelowZeroManaged.csproj" ReferenceOutputAssembly="false" />
+    <EmbeddedResource Include="$(MSBuildThisFileDirectory)bin\BelowZeroManaged\$(Configuration)\net472\BelowZeroManaged.dll" LogicalName="BelowZeroManaged.dll" />
+    <Compile Include="Coop\*.cs" />
+    <Reference Include="$(Managed)\com.rlabrecque.steamworks.net.dll" Private="false" />
+    <Reference Include="$(MpDir)\Core\Assembly-CSharp.dll;$(MpDir)\Dependencies\0Harmony.dll;$(MpDir)\Dependencies\Subnautica.*.dll;$(MpDir)\Dependencies\LiteNetLib.dll;$(MpDir)\Plugins\Subnautica.Client.dll;$(MpDir)\Plugins\Subnautica.Events.dll">
+      <Private>false</Private>
+    </Reference>
+  </ItemGroup>
+</Project>

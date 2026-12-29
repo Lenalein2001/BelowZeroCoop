@@ -1,0 +1,9 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <Import Project="Game.props" />
+  <ItemGroup>
+    <Compile Include="Solo\*.cs" />
+    <Reference Include="$(Managed)\Assembly-CSharp.dll;$(BepDir)\core\0Harmony.dll;$(BepDir)\core\BepInEx.dll">
+      <Private>false</Private>
+    </Reference>
+  </ItemGroup>
+</Project>

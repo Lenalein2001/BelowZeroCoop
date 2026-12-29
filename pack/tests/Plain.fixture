@@ -1,0 +1,39 @@
+using System;
+using System.Runtime.CompilerServices;
+using BepInEx;
+using BepInEx.Configuration;
+using HarmonyLib;
+
+namespace Ordinary
+{
+    [BepInPlugin("example.storage","Ordinary test plugin","1.2.0")]
+    [BepInProcess("SubnauticaZero.exe")]
+    public sealed class Storage : BaseUnityPlugin
+    {
+        public static ConfigEntry<int> Capacity;
+        public static ConfigEntry<bool> Sort;
+        public static ConfigEntry<float> Scale;
+        public static ConfigEntry<string> PrivateText;
+        public static ConfigEntry<int> Secret;
+        public static int Changed;
+        public static string Origin;
+        public void Awake()
+        {
+            Capacity = Config.Bind("Options","Capacity",10,new ConfigDescription("Size",new AcceptableValueRange<int>(1,60)));
+            Sort = Config.Bind("Options","Sort",true,"Sort items");
+            Scale = Config.Bind("Options","Scale",1f,"Scale");
+            PrivateText = Config.Bind("Local","Personal","leave local","Not shared");
+            Secret = Config.Bind("Local","Token",4321,"Not shared");
+            Capacity.SettingChanged += delegate { Changed++; };
+            Origin = typeof(Storage).Assembly.Location;
+            Harmony.CreateAndPatchAll(typeof(Hooks),"example.storage.patch");
+        }
+        [MethodImpl(MethodImplOptions.NoInlining)]
+        public static int Result() { return 7; }
+        private static class Hooks
+        {
+            [HarmonyPostfix, HarmonyPatch(typeof(Storage),"Result")]
+            public static void Increment(ref int __result) { __result++; }
+        }
+    }
+}

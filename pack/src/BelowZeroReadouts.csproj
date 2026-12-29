@@ -1,0 +1,10 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>net472</TargetFramework>
+    <EnableDefaultCompileItems>false</EnableDefaultCompileItems>
+  </PropertyGroup>
+  <ItemGroup>
+    <Compile Include="Readouts\*.cs" />
+    <Reference Include="$(Managed)\Assembly-CSharp.dll;$(Managed)\UnityEngine*.dll;$(Managed)\Unity.TextMeshPro.dll;$(BepDir)\core\BepInEx.dll;$(BepDir)\core\0Harmony.dll;$(BepDir)\plugins\Nautilus\Nautilus.dll" Private="false" />
+  </ItemGroup>
+</Project>

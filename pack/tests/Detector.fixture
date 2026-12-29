@@ -1,0 +1,66 @@
+using System;
+using System.IO;
+using System.Reflection;
+
+// Load the game assembly before any dynamic PowerShell or serializer assemblies.
+// The stock detector reads Location on every assembly until it finds that file.
+internal static class Detector
+{
+    // The pre-loader StartScreen check runs earlier than the API's
+    // IsBepinexInstalled. The latter misses the old disabled proxy.
+    static bool HasStartupConflict(string game)
+    {
+        foreach (string entry in Directory.GetFiles(game))
+        {
+            string path=entry.ToLowerInvariant();
+            string name=Path.GetFileName(path);
+            if (path.Contains("winhttp") || (name.StartsWith("o") &&
+                (name.Length<=5 || (name[5]=='e' && (name.Length<=8 || name[8]=='x'))))) return true;
+        }
+        return false;
+    }
+
+    static int Main(string[] args)
+    {
+        string game = args[0];
+        var loaded = Assembly.LoadFrom(Path.Combine(game, @"SubnauticaZero_Data\Managed\Assembly-CSharp.dll"));
+        Assembly.LoadFrom(args[1]);
+        var api = Assembly.LoadFrom(args[2]);
+        var method = api.GetType("Subnautica.API.Features.Tools", true).GetMethod("IsBepinexInstalled");
+        Action<bool> check = expected => {
+            if ((bool)method.Invoke(null, null) != expected)
+                throw new InvalidDataException("Unexpected detector result for " + game);
+        };
+        check(false);
+        if (args[3] == "inspect")
+        {
+            if (HasStartupConflict(game)) throw new InvalidDataException("A file conflicts with BZ MP before the menu loads.");
+            Console.WriteLine("PASS installed game folder cleared the official BepInEx check and the 3.0.5 startup filename check");
+            return 0;
+        }
+        if (args[3] != "fixture" || !Path.GetFileName(Path.GetDirectoryName(game)).StartsWith("scanner-"))
+            throw new InvalidOperationException("Unexpected fixture path.");
+        var entries = new [] {"BepInEx", "winhttp.dll", "doorstop_config.ini"};
+        foreach (var name in entries)
+        {
+            var path = Path.Combine(game, name);
+            if (name == "BepInEx") Directory.CreateDirectory(path);
+            else File.WriteAllText(path, "fixture");
+            check(true);
+            if (name == "BepInEx") Directory.Move(path, path + ".solo");
+            else File.Move(path, path + ".solo");
+            check(false);
+        }
+        if (!HasStartupConflict(game)) throw new InvalidDataException("Missed the 0.7.0 parked loader conflict.");
+        string hidden=Path.Combine(game,@"BepInEx.solo\winhttp.dll");
+        File.Move(Path.Combine(game,"winhttp.dll.solo"),hidden);
+        check(false);
+        if (HasStartupConflict(game)) throw new InvalidDataException("Incorrect parked proxy path.");
+        File.Move(hidden,Path.Combine(game,"winhttp.dll"));
+        Directory.Move(Path.Combine(game,"BepInEx.solo"),Path.Combine(game,"BepInEx"));
+        File.Move(Path.Combine(game,"doorstop_config.ini.solo"),Path.Combine(game,"doorstop_config.ini"));
+        check(true);
+        Console.WriteLine("PASS actual 3.0.5 detector, earlier startup conflict, parked proxy and full restoration");
+        return 0;
+    }
+}

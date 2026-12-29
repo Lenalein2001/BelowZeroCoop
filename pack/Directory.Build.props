@@ -1,0 +1,16 @@
+<Project>
+  <PropertyGroup>
+    <GameDir Condition="'$(GameDir)' == ''">D:\SteamLibrary\steamapps\common\SubnauticaZero</GameDir>
+    <Managed>$(GameDir)\SubnauticaZero_Data\Managed</Managed>
+    <MpDir Condition="'$(MpDir)' == ''">$(APPDATA)\.botbenson\Subnautica Below Zero\Game</MpDir>
+    <BepDir>$(GameDir)\BepInEx</BepDir>
+    <BepDir Condition="!Exists('$(BepDir)\core\BepInEx.dll')">$(GameDir)\BepInEx.solo</BepDir>
+    <LangVersion>latest</LangVersion>
+    <Version>0.13.0</Version>
+    <DebugType>none</DebugType>
+    <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
+    <AutomaticallyUseReferenceAssemblyPackages>false</AutomaticallyUseReferenceAssemblyPackages>
+    <BaseIntermediateOutputPath>obj\$(MSBuildProjectName)\</BaseIntermediateOutputPath>
+    <BaseOutputPath>bin\$(MSBuildProjectName)\</BaseOutputPath>
+  </PropertyGroup>
+</Project>

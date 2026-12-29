@@ -1,1 +1,14 @@
 BelowZeroCoop.receipt binary
+*.png binary
+*.mesh binary
+# The launcher embeds scripts and the player guide as exact byte streams.
+pack/*.cmd -text whitespace=cr-at-eol
+pack/*.ps1 -text whitespace=cr-at-eol
+pack/README.md -text
+pack/src/Sync/TechPistol-NOTICE.txt -text
+*.cs text eol=lf
+*.csproj text eol=lf
+*.props text eol=lf
+*.py text eol=lf
+*.fixture text eol=lf
+pack/Switch-BZ.ps1 -text whitespace=cr-at-eol,-blank-at-eof

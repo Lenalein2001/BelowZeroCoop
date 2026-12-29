@@ -1,0 +1,10 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>net472</TargetFramework>
+    <EnableDefaultCompileItems>false</EnableDefaultCompileItems>
+  </PropertyGroup>
+  <ItemGroup>
+    <Compile Include="Managed\*.cs" />
+    <Reference Include="$(BepDir)\core\BepInEx.dll;$(BepDir)\core\Mono.Cecil.dll;$(MpDir)\Dependencies\0Harmony.dll;$(Managed)\UnityEngine*.dll" Private="false" />
+  </ItemGroup>
+</Project>

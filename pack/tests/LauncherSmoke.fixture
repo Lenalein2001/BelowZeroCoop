@@ -1,0 +1,286 @@
+// Offscreen test of the actual release assembly. No window is shown and no
+// keyboard/mouse events are synthesized. Capture Steam dispatch in memory.
+// Isolated tests also substitute game/service state and the trust dialog.
+using System;
+using System.IO;
+using System.Linq;
+using System.Reflection;
+using System.Diagnostics;
+using System.Threading;
+using System.Windows.Forms;
+using Mono.Cecil;
+using Mono.Cecil.Cil;
+[assembly:System.Runtime.Versioning.TargetFramework(".NETFramework,Version=v4.7.2")]
+
+public static class LauncherSmoke
+{
+    const string Steam="steam://rungameid/848450";
+    static int calls;
+    static string failure;
+
+    public static Process Record(ProcessStartInfo info)
+    {
+        if(!info.UseShellExecute || info.FileName!=Steam || !String.IsNullOrEmpty(info.Arguments))
+            throw new InvalidDataException("Unexpected launch.");
+        ++calls;
+        return null;
+    }
+
+    public static void Failure(string text) {failure=text;}
+
+    static bool game, consent;
+    static int checks;
+    static string updateResponse;
+    public static string Startup()
+    {
+        if(game)throw new Exception("Checked for updates while the game was running.");
+        checks++;
+        return updateResponse;
+    }
+    static int network, networkPrompts;
+    static bool approveNetwork;
+    public static bool NetworkChoice()
+    {
+        networkPrompts++;
+        if(approveNetwork)network=0;
+        return approveNetwork;
+    }
+    public static int NetworkStatus() {return network;}
+    static string chosenFolder;
+    public static string Choose() {return chosenFolder;}
+    static int reviews;
+    public static bool Running() {return game;}
+    public static bool Review()
+    {
+        Interlocked.Increment(ref reviews);
+        return consent;
+    }
+    static void Redirect(MethodDefinition method,string call)
+    {
+        var il=method.Body.GetILProcessor();
+        method.Body.Instructions.Clear();
+        method.Body.ExceptionHandlers.Clear();
+        if(call==null)il.Emit(OpCodes.Ldc_I4_0);
+        else il.Emit(OpCodes.Call,method.Module.ImportReference(typeof(LauncherSmoke).GetMethod(call)));
+        il.Emit(OpCodes.Ret);
+    }
+    static Assembly Load(string path,bool isolated)
+    {
+        using(var mod=ModuleDefinition.ReadModule(path))
+        using(var stream=new MemoryStream())
+        {
+            var form=mod.Types.Single(t=>t.Name=="CoopWindow");
+            var clicks=form.Methods.Where(m=>m.HasBody &&
+                m.Body.Instructions.Any(i=>i.OpCode==OpCodes.Ldstr && (string)i.Operand==Steam));
+            var click=clicks.Single();
+            var handoff=click.Body.Instructions.Single(i=>i.OpCode==OpCodes.Call && i.Operand is MethodReference &&
+                ((MethodReference)i.Operand).FullName=="System.Diagnostics.Process System.Diagnostics.Process::Start(System.Diagnostics.ProcessStartInfo)");
+            handoff.Operand=mod.ImportReference(typeof(LauncherSmoke).GetMethod("Record"));
+            var dialog=form.Methods.Single(m=>m.Name=="Error");
+            var body=dialog.Body;
+            body.Instructions.Clear();
+            body.ExceptionHandlers.Clear();
+            body.GetILProcessor().Emit(OpCodes.Ldarg_1);
+            body.GetILProcessor().Emit(OpCodes.Call,mod.ImportReference(typeof(LauncherSmoke).GetMethod("Failure")));
+            body.GetILProcessor().Emit(OpCodes.Ret);
+            if(isolated)
+            {
+                Redirect(mod.Types.Single(t=>t.Name=="Unified").Methods.Single(m=>m.Name=="QueryRelease"),"Startup");
+                Redirect(form.Methods.Single(m=>m.Name=="Running"),"Running");
+                Redirect(form.Methods.Single(m=>m.Name=="Confirm"),"Review");
+                Redirect(form.Methods.Single(m=>m.Name=="ApproveNetwork"),"NetworkChoice");
+                Redirect(form.Methods.Single(m=>m.Name=="PickGameFolder"),"Choose");
+                Redirect(mod.Types.Single(t=>t.Name=="NetworkSetup").Methods.Single(m=>m.Name=="Command"),"NetworkStatus");
+            }
+            mod.Write(stream);
+            return Assembly.Load(stream.ToArray());
+        }
+    }
+
+    static readonly BindingFlags instance=BindingFlags.Instance|BindingFlags.NonPublic;
+    static readonly BindingFlags shared=BindingFlags.Static|BindingFlags.NonPublic;
+    static void Pump(Form form)
+    {
+        var clock=Stopwatch.StartNew();
+        var busy=form.GetType().GetField("busy",instance);
+        do
+        {
+            if(form.Visible || clock.Elapsed.TotalSeconds>90) throw new Exception("Test window or timeout.");
+            Application.DoEvents();
+            Thread.Sleep(20);
+        }while((bool)busy.GetValue(form) || clock.ElapsedMilliseconds<250);
+        Application.DoEvents();
+        if(failure!=null)throw new IOException(failure);
+    }
+    static void Click(Button b)
+    {
+        typeof(Button).GetMethod("OnClick",instance).Invoke(b,new object[]{EventArgs.Empty});
+    }
+    static void Isolated(Assembly app,string path,string mode)
+    {
+        var type=app.GetType("CoopWindow",true);
+        var unified=app.GetType("Unified",true);
+        bool setup=mode.StartsWith("setup-");
+        updateResponse=mode=="offline" || mode=="fast"?"unavailable":mode=="invalid"?"invalid":"current";
+        network=setup?10:0;
+        approveNetwork=mode!="setup-decline";
+        unified.GetField("ShortcutStart",shared).SetValue(null,mode=="fast" || mode=="cancel" || mode=="setup-play");
+        bool resume=mode.StartsWith("resume");
+        bool existing=mode=="resume-known";
+        unified.GetField("ResumeStart",shared).SetValue(null,resume && !existing);
+        // The new release takes over an acknowledged update after game exit.
+        bool update=mode=="resume-update";
+        game=resume && !update || mode=="deferred";
+        consent=mode=="resume-accept";
+        string sync=Path.Combine(Environment.GetEnvironmentVariable("LOCALAPPDATA"),"BelowZeroCoopMods","BepInEx","Sync");
+        using(var signal=new EventWaitHandle(false,EventResetMode.AutoReset))
+        using(var returnSignal=new EventWaitHandle(false,EventResetMode.AutoReset))
+        using(var form=(Form)Activator.CreateInstance(type))
+        {
+            unified.GetField("PlayRequest",shared).SetValue(null,signal);
+            unified.GetField("ResumeRequest",shared).SetValue(null,returnSignal);
+            chosenFolder=path;
+            type.GetField("folder",instance).SetValue(form,mode=="folder"?Path.Combine(path,"wrong","SubnauticaZero"):path);
+            var handle=form.Handle;
+            var poll=type.GetMethod("Poll",instance);
+            var play=(Button)type.GetField("play",instance).GetValue(form);
+            var detail=(Label)type.GetField("detail",instance).GetValue(form);
+            typeof(Form).GetMethod("OnShown",instance).Invoke(form,new object[]{EventArgs.Empty});
+            if(mode=="deferred")
+            {
+                if(checks!=0 || play.Enabled || calls!=0)throw new Exception("Checked before exit.");
+                game=false;
+                poll.Invoke(form,null);
+            }
+            if(resume && !update)
+            {
+                if(existing)
+                {
+                    if(File.Exists(Path.Combine(sync,"Rejoin.ack")))throw new Exception("Unsolicited resume.");
+                    returnSignal.Set();
+                    poll.Invoke(form,null);
+                }
+                if(mode!="resume-invalid" && !File.Exists(Path.Combine(sync,"Rejoin.ack")))
+                    throw new Exception("No live launcher acknowledged the request.");
+                if(play.Enabled || calls!=0) throw new Exception("The launcher started before game exit.");
+                game=false;
+                if(mode=="resume-invalid")signal.Set();
+                poll.Invoke(form,null);
+                if(mode=="resume-decline"){signal.Set();poll.Invoke(form,null);}
+            }
+            if(mode=="fast" || mode=="cancel")
+            {
+                signal.Set();
+                if(mode=="cancel")Click(play);
+                poll.Invoke(form,null);
+            }
+            Pump(form);
+            if(checks!=(resume?0:1))
+                throw new Exception("Wrong startup update count for "+mode+" "+checks);
+            if(mode=="offline" || mode=="invalid")
+            {
+                if(calls!=0 || !play.Enabled || !detail.Text.Contains(mode=="offline"?"Couldn't check":"Couldn't verify"))
+                    throw new Exception("Missing fallback on "+mode);
+                updateResponse="current";
+                Click((Button)type.GetField("refresh",instance).GetValue(form));
+                Pump(form);
+                if(checks!=2 || calls!=0 || !play.Enabled ||
+                    !((Label)type.GetField("network",instance).GetValue(form)).Text.Contains("Launcher up to date"))
+                    throw new Exception("Could not check again after "+mode);
+            }
+            if(mode=="folder")
+            {
+                var button=(Button)type.GetField("files",instance).GetValue(form);
+                if(calls!=0 || !button.Enabled || button.Text!="Choose game &folder" || play.Text!="&Try again")
+                    throw new Exception("No way to retry with another Steam folder.");
+                Click(button);
+                Pump(form);
+                if(calls!=0 || !button.Enabled || button.Text!="&Open mods folder" || play.Text!="&Play Below Zero")
+                    throw new Exception("Could not recover with the correct Steam folder.");
+            }
+            if(setup)
+            {
+                string text=mode=="setup-play"?"&Set up NetBird and play":"&Set up NetBird";
+                if(calls!=0 || networkPrompts!=0 || play.Text!=text || !play.Enabled)
+                    throw new Exception("NetBird must wait for an explicit choice.");
+                Click(play);
+                Pump(form);
+                if(networkPrompts!=1 || play.Text!=(approveNetwork?"&Play Below Zero":text))
+                    throw new Exception("Unexpected result from NetBird setup.");
+            }
+            if(mode=="cancel")
+            {
+                game=true;
+                poll.Invoke(form,null);
+                game=false;
+                poll.Invoke(form,null);
+                Pump(form);
+                if(checks!=1 || calls!=0 || !play.Enabled || detail.Text.Contains("rejoin request"))
+                    throw new Exception("Normal exit or cancellation error.");
+                foreach(Control c in form.Controls)
+                {
+                    if(!(c is Button) || c.Text.Length==0)continue;
+                    var size=TextRenderer.MeasureText(c.Text.Replace("&",""),c.Font);
+                    if(!form.ClientRectangle.Contains(c.Bounds) || size.Width+6>c.Width || size.Height+4>c.Height)
+                        throw new Exception("Button size "+c.Text);
+                }
+            }
+            int expected=mode=="fast" || mode=="resume-known" || mode=="setup-play" || update || consent ? 1 : 0;
+            int prompts=mode=="resume-decline" || consent ? 1 : 0;
+            poll.Invoke(form,null);
+            Pump(form);
+            if(calls!=expected || reviews!=prompts || File.Exists(Path.Combine(sync,"Rejoin.ready"))!=(expected==1 && resume))
+                throw new Exception("Incorrect "+mode+" state: dispatch="+calls+", reviews="+reviews+", "+detail.Text);
+            if(mode=="resume-decline" && (!File.Exists(Path.Combine(sync,"Pending.bin")) || play.Enabled))
+                throw new Exception("Decline did not preserve the pending download.");
+            Console.WriteLine("PASS offscreen "+mode+" Steam dispatches="+calls+" reviews="+reviews);
+        }
+    }
+
+    [STAThread]
+    public static int Main(string[] args)
+    {
+        var clock=Stopwatch.StartNew();
+        try
+        {
+            Application.EnableVisualStyles();
+            Application.SetCompatibleTextRenderingDefault(false);
+            var app=Load(args[0],args.Length==3);
+            if(args.Length==3)
+            {
+                Isolated(app,args[1],args[2]);
+                return 0;
+            }
+            var type=app.GetType("CoopWindow",true);
+            var flags=BindingFlags.Instance|BindingFlags.NonPublic;
+            using(var form=(Form)Activator.CreateInstance(type))
+            {
+                var handle=form.Handle;
+                typeof(Form).GetMethod("OnShown",flags).Invoke(form,new object[]{EventArgs.Empty});
+                while((bool)type.GetField("busy",flags).GetValue(form) && clock.Elapsed.TotalSeconds<90)
+                {
+                    if(form.Visible)throw new Exception("Test window unexpectedly visible.");
+                    Application.DoEvents();
+                    Thread.Sleep(20);
+                }
+                if(failure!=null)throw new IOException(failure);
+                var play=(Button)type.GetField("play",flags).GetValue(form);
+                var state=(Label)type.GetField("state",flags).GetValue(form);
+                int net=(int)type.GetField("net",flags).GetValue(form);
+                if(form.Visible || !(bool)type.GetField("ready",flags).GetValue(form) ||
+                    net!=0 || state.Text!="Ready for Steam" || !play.Enabled || form.AcceptButton!=play || calls!=0)
+                    throw new Exception("Launcher state "+state.Text+" network "+net);
+                Console.WriteLine("PASS unshown launcher prepared the installed game and reported Ready for Steam");
+                var result=(string)app.GetType("Unified",true).GetField("StartupStatus",shared).GetValue(null);
+                if(String.IsNullOrEmpty(result))throw new Exception("Missing startup check.");
+                Console.WriteLine("Startup update check "+result);
+                typeof(Button).GetMethod("OnClick",flags).Invoke(play,new object[]{EventArgs.Empty});
+                if(calls!=1 || play.Enabled || failure!=null || form.Visible)
+                    throw new Exception("Play did not hand off exactly once.");
+                Console.WriteLine("PASS Play prepared "+Steam+" once. Shell execution captured in memory only.");
+            }
+            return 0;
+        }
+        catch(Exception ex){Console.Error.WriteLine(ex.GetBaseException().Message);return 1;}
+    }
+}

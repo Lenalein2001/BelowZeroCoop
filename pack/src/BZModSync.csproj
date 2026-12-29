@@ -1,0 +1,38 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>net472</TargetFramework>
+    <PlatformTarget>x64</PlatformTarget>
+    <OutputType>Exe</OutputType>
+    <EnableDefaultCompileItems>false</EnableDefaultCompileItems>
+  </PropertyGroup>
+  <ItemGroup>
+    <Reference Include="System.IO.Compression" />
+    <Reference Include="System.Runtime.Serialization" />
+    <Reference Include="System.IO.Compression.FileSystem" />
+    <Reference Include="$(MpDir)\Dependencies\LiteNetLib.dll" Private="false" />
+    <ProjectReference Include="BelowZeroCoopMods.csproj" ReferenceOutputAssembly="false" />
+    <ProjectReference Include="BelowZeroReadouts.csproj" ReferenceOutputAssembly="false" />
+    <Compile Include="Coop\ModSet.cs" />
+    <Compile Include="Coop\SteamTarget.cs;Coop\SteamReturn.cs;Coop\LauncherRelease.cs" />
+    <Compile Include="Coop\GuestOffer.cs" />
+    <Compile Include="Shared\PistolArtwork.cs" />
+    <Compile Include="Sync\*.cs" />
+    <EmbeddedResource Include="Sync\TechPistol-NOTICE.txt" LogicalName="TechPistol-NOTICE.txt" />
+    <EmbeddedResource Include="..\Open-BZMP.ps1;..\Switch-BZ.ps1;..\Open BZ MP.cmd;..\Check BZ Mods.cmd;..\Use Local BZ Mods.cmd;..\Share BZ Mods.cmd;..\Stop Sharing BZ Mods.cmd;..\README.md" LogicalName="Guest.%(Filename)%(Extension)" />
+    <EmbeddedResource Include="$(BaseIntermediateOutputPath)$(Configuration)\guest\BZCoopLauncher.exe" LogicalName="Guest.BZCoopLauncher.exe" />
+    <EmbeddedResource Include="$(BaseIntermediateOutputPath)$(Configuration)\guest\core.sha256" LogicalName="GuestCorePin" />
+    <EmbeddedResource Include="$(BaseIntermediateOutputPath)$(Configuration)\guest\readouts.sha256" LogicalName="GuestReadoutsPin" />
+    <EmbeddedResource Include="..\BZ Coop.cmd;..\BZ Solo.cmd" LogicalName="Guest.%(Filename)%(Extension)" />
+  </ItemGroup>
+  <Target Name="GuestSupport" BeforeTargets="PrepareResourceNames" DependsOnTargets="ResolveProjectReferences">
+    <Exec EnvironmentVariables="PSModulePath=$(SystemRoot)\System32\WindowsPowerShell\v1.0\Modules" Command="powershell.exe -NoProfile -File &quot;$(MSBuildProjectDirectory)\..\launcher\Build.ps1&quot; -MpDir &quot;$(MpDir)&quot; -OutputDir &quot;$(MSBuildProjectDirectory)\$(BaseIntermediateOutputPath)$(Configuration)\guest&quot;" />
+    <GetFileHash Files="$(MSBuildProjectDirectory)\bin\BelowZeroCoopMods\$(Configuration)\net472\BelowZeroCoopMods.dll" Algorithm="SHA256">
+      <Output TaskParameter="Hash" PropertyName="GuestCorePin"/>
+    </GetFileHash>
+    <WriteLinesToFile File="$(BaseIntermediateOutputPath)$(Configuration)\guest\core.sha256" Lines="$(GuestCorePin)" Overwrite="true" />
+    <GetFileHash Files="$(MSBuildProjectDirectory)\bin\BelowZeroReadouts\$(Configuration)\net472\BelowZeroReadouts.dll" Algorithm="SHA256">
+      <Output TaskParameter="Hash" PropertyName="GuestReadoutsPin"/>
+    </GetFileHash>
+    <WriteLinesToFile File="$(BaseIntermediateOutputPath)$(Configuration)\guest\readouts.sha256" Lines="$(GuestReadoutsPin)" Overwrite="true" />
+  </Target>
+</Project>

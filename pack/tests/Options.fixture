@@ -1,0 +1,29 @@
+using BepInEx;
+using Nautilus.Handlers;
+using Nautilus.Options.Attributes;
+
+namespace Ordinary
+{
+    [BepInPlugin("example.addon","Nautilus test plugin","1.0.0")]
+    [BepInDependency("com.snmodding.nautilus","1.0.0.57")]
+    [BepInDependency("example.storage","1.2.0")]
+    [BepInDependency("example.optional",BepInDependency.DependencyFlags.SoftDependency)]
+    public sealed class Inputs : BaseUnityPlugin
+    {
+        public static Options Values;
+        public void Awake()
+        {
+            Values = OptionsPanelHandler.RegisterModOptions<Options>();
+        }
+    }
+    [Menu("Test options", LoadOn=MenuAttribute.LoadEvents.None)]
+    public class Options : Nautilus.Json.ConfigFile
+    {
+        [Toggle("Lights"), OnChange("WasChanged")]
+        public bool Lights = true;
+        [Slider("Radius",1,100)]
+        public int Radius = 10;
+        public static int Changes;
+        public void WasChanged() { Changes++; }
+    }
+}

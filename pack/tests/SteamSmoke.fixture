@@ -1,0 +1,273 @@
+// Menu-only probe for 0.13.0. Never packaged. The explicit -bzLiveNetBird
+// switch allows BZ MP's normal login and disconnect. No session or save is opened.
+using System;
+using System.Linq;
+using System.Reflection;
+using HarmonyLib;
+using Steamworks;
+using Subnautica.API.Enums;
+using Subnautica.API.Features;
+using UnityEngine;
+using UnityEngine.SceneManagement;
+using Debug = UnityEngine.Debug;
+
+public sealed class SteamSmoke : SubnauticaPlugin
+{
+    public override string Name { get { return "BZ local Steam smoke"; } }
+    public override SubnauticaPluginPriority Priority { get { return SubnauticaPluginPriority.First; } }
+    internal static bool Live;
+    private static bool Skip() { return false; }
+    public override void OnEnabled()
+    {
+        if(!Application.isBatchMode || Array.IndexOf(Environment.GetCommandLineArgs(),"-bzSteamSmoke09")<0) return;
+        Debug.Log("[BZ Smoke] BZ MP loader reached");
+        try
+        {
+            Live=Array.IndexOf(Environment.GetCommandLineArgs(),"-bzLiveNetBird")>=0;
+            var harmony=new Harmony("lena.bz.test.menu");
+            var skip=new HarmonyMethod(typeof(SteamSmoke).GetMethod("Skip",BindingFlags.Static|BindingFlags.NonPublic));
+            foreach(string path in new[]{"InviteCodeModule:OnPluginEnabled","InviteCodeModule:ConnectToNetwork",
+                "DiscordRichPresence:OnPluginEnabled","DiscordRichPresence:OnSceneLoaded"})
+            {
+                if(Live && path.StartsWith("InviteCodeModule:")) continue;
+                string[] parts=path.Split(':');
+                var type=AccessTools.TypeByName("Subnautica.Client.Modules."+parts[0]);
+                harmony.Patch(AccessTools.Method(type,parts[1]),prefix:skip);
+            }
+            var root=new GameObject("Local menu probe");
+            root.AddComponent<SceneCleanerPreserve>();
+            UnityEngine.Object.DontDestroyOnLoad(root);
+            Application.runInBackground=true;
+            root.AddComponent<SmokeDriver>();
+            Debug.Log("[BZ Smoke] Menu probe started. Native NetBird enabled="+Live);
+        }
+        catch(Exception ex)
+        {
+            Debug.LogError("[BZ Smoke] Could not start probe "+ex.GetBaseException().GetType().Name);
+            Application.Quit();
+        }
+    }
+}
+
+public sealed class SmokeDriver : MonoBehaviour
+{
+    private readonly System.Diagnostics.Stopwatch timer=System.Diagnostics.Stopwatch.StartNew();
+    private double next,readySince;
+    private object gateway;
+    private uint first,second;
+    private int step;
+    private bool finished,listen,quiet;
+    private byte[] request,reply,profile;
+    private bool actualFrames, selfBlocked, auth, relay, netReady, networkBusy, menuPass, networkPass, peer, networkReported;
+    private bool phoneError;
+    private double networkNext;
+    private Guid session;
+    private static object Field(Type type,string name) { return AccessTools.Field(type,name).GetValue(null); }
+    private static bool Equal(byte[] a,byte[] b) { return a!=null && b!=null && a.SequenceEqual(b); }
+    private static Type Mod(string name) { return AccessTools.TypeByName("BelowZeroMods."+name); }
+    private static object Property(Type type,string name) { return AccessTools.Property(type,name).GetValue(null,null); }
+    private object Call(string method,params object[] args) { return AccessTools.Method(gateway.GetType(),method).Invoke(gateway,args); }
+    private void Finish(string reason)
+    {
+        if(finished) return;
+        finished=true;
+        try
+        {
+            if(first!=0) Call("Close",first);
+            if(second!=0) Call("Close",second);
+        }
+        finally
+        {
+            Debug.Log("[BZ Smoke] "+reason+" after "+(int)timer.Elapsed.TotalSeconds+" seconds");
+            Application.Quit();
+        }
+    }
+
+    // Steam is launched with a join token for this account only. The real
+    // gateway must refuse self joins. Never dial an arbitrary ID or friend.
+    private void ColdStart()
+    {
+        Type target=Mod("SteamTarget");
+        object[] argv={Environment.GetCommandLineArgs(),null};
+        var parse=AccessTools.Method(target,"Parse",new[]{typeof(string[]),target.MakeByRefType()});
+        bool accepted=(bool)parse.Invoke(null,argv);
+        bool parsedSelf=accepted && (ulong)AccessTools.Field(target,"Account").GetValue(argv[1])==(ulong)SteamUser.GetSteamID();
+        string command;
+        SteamApps.GetLaunchCommandLine(out command,2048);
+        var text=AccessTools.Method(target,"Parse",new[]{typeof(string),target.MakeByRefType()});
+        object[] launch={command,null};
+        bool viaApi=(bool)text.Invoke(null,launch) &&
+            (ulong)AccessTools.Field(target,"Account").GetValue(launch[1])==(ulong)SteamUser.GetSteamID();
+        var sessions=AccessTools.Field(gateway.GetType(),"Sessions").GetValue(gateway);
+        var connecting=AccessTools.Property(sessions.GetType(),"Connecting");
+        bool cold=(bool)Field(Mod("SteamJoin"),"readLaunch");
+        bool blocked=!(bool)connecting.GetValue(sessions,null) && !(bool)Call("IsFriend",(ulong)SteamUser.GetSteamID());
+        // Also exercise the warm callback path with the same rejected self ID.
+        // The native callback has an inline UTF-8 buffer. A default managed
+        // struct leaves its backing array null, unlike a marshalled callback.
+        object boxed=new GameRichPresenceJoinRequested_t();
+        AccessTools.Field(typeof(GameRichPresenceJoinRequested_t),"m_rgchConnect_").SetValue(boxed,new byte[256]);
+        var callback=(GameRichPresenceJoinRequested_t)boxed;
+        callback.m_steamIDFriend=SteamUser.GetSteamID();
+        callback.m_rgchConnect="+bzfriend "+((ulong)SteamUser.GetSteamID()).ToString()+"."+Guid.NewGuid().ToString("N");
+        Call("Request",callback);
+        selfBlocked=cold && (parsedSelf || viaApi) && blocked && !(bool)connecting.GetValue(sessions,null);
+        Debug.Log("[BZ Smoke] Cold read="+cold+" own token argv="+parsedSelf+" SteamApps="+viaApi+
+            " cold and simulated callback self refused="+selfBlocked);
+    }
+
+    private void FramePair()
+    {
+        session=Guid.NewGuid();
+        var method=AccessTools.Method(Mod("SteamSessions"),"Frame");
+        request=(byte[])method.Invoke(null,new object[]{session,null});
+        reply=(byte[])method.Invoke(null,new object[]{session,"Test09"});
+        profile=(byte[])Property(Mod("ModShare"),"Id");
+        var expected=System.IO.Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+            "BelowZeroCoopMods","BepInEx","Sync","Standard.txt");
+        actualFrames=request.Length==20 && reply.Length==58 && request[0]=='B' && request[1]=='Z' &&
+            request[2]==2 && request[3]==1 && reply[2]==2 && reply[3]==2 &&
+            request.Skip(4).SequenceEqual(session.ToByteArray()) && reply.Skip(4).Take(16).SequenceEqual(session.ToByteArray()) &&
+            System.Text.Encoding.ASCII.GetString(reply,20,6)=="Test09" &&
+            reply.Skip(26).SequenceEqual(profile) && profile.Length==32 && profile.Any(b=>b!=0) &&
+            BitConverter.ToString(profile).Replace("-","")==System.IO.File.ReadAllText(expected) &&
+            ((byte[])Property(Mod("ModShare"),"Pistol")).Length==2098337;
+        if(!actualFrames) throw new Exception("Profile frame mismatch");
+        Debug.Log("[BZ Smoke] PASS v2 release frames contain installed standard digest and verified artwork reference");
+    }
+
+    private void NetworkStatus(double now)
+    {
+        if(now<networkNext) return;
+        networkNext=now+1;
+        if(gateway!=null && step>=1)
+        {
+            SteamNetAuthenticationStatus_t authentication;
+            SteamRelayNetworkStatus_t availability;
+            auth=SteamNetworkingSockets.GetAuthenticationStatus(out authentication)==ESteamNetworkingAvailability.k_ESteamNetworkingAvailability_Current;
+            relay=SteamNetworkingUtils.GetRelayNetworkStatus(out availability)==ESteamNetworkingAvailability.k_ESteamNetworkingAvailability_Current;
+        }
+        if(!SteamSmoke.Live) return;
+        var api=NetBirdApi.Instance;
+        networkBusy=api.IsConnectingToNetwork() || api.IsCommandRunning();
+        var m=(Subnautica.API.Features.Netbird.Netbird)AccessTools.Field(typeof(NetBirdApi),"manager").GetValue(api);
+        // Observe the game's own parser without asking it to connect or refresh.
+        if(m==null || networkBusy) return;
+        netReady=api.IsReady();
+        peer=!String.IsNullOrEmpty(api.GetPeerIp()) && !String.IsNullOrEmpty(api.GetPeerId());
+        phoneError=api.IsAnyError();
+        if(!networkReported || (netReady && !networkPass) || now>=next)
+        {
+            Debug.Log("[BZ Smoke] NetBird parsed="+m.IsValidJson()+" management="+m.Management.IsConnected+
+                " signal="+m.Signal.IsConnected+" relay="+m.Relay.IsConnected+" error="+phoneError+
+                " ready="+netReady+" assigned="+peer);
+            networkReported=true;
+        }
+        if(netReady && peer && !phoneError && !networkPass)
+        {
+            networkPass=true;
+            Debug.Log("[BZ Smoke] PASS native BZ MP NetBird session ready");
+        }
+    }
+
+    private void LocalTransport()
+    {
+        if(step==0)
+        {
+            try { ColdStart(); }
+            catch(Exception e) { Debug.LogWarning("[BZ Smoke] Cold test failed "+e.GetBaseException().GetType().Name); }
+            FramePair();
+            quiet=String.IsNullOrEmpty(SteamFriends.GetFriendRichPresence(SteamUser.GetSteamID(),"connect"));
+            uint listener=(uint)Call("Listen");
+            listen=listener!=0;
+            if(listen) Call("StopListening",listener);
+            var me=new SteamNetworkingIdentity();
+            var other=new SteamNetworkingIdentity();
+            HSteamNetConnection a,b;
+            if(!SteamNetworkingSockets.CreateSocketPair(out a,out b,false,ref me,ref other))
+                throw new Exception("socket pair");
+            first=(uint)a;
+            second=(uint)b;
+            if(!(bool)Call("Send",first,request)) throw new Exception("request");
+            step=1;
+            Debug.Log("[BZ Smoke] Steam listener="+listen+" empty menu presence="+quiet);
+        }
+        if(step==1) {
+            var bytes=(byte[])Call("Read",second);
+            if(bytes==null) return;
+            if(!Equal(bytes,request) || !(bool)Call("Send",second,reply)) throw new Exception("reply");
+            step=2;
+        }
+        if(step==2) {
+            var bytes=(byte[])Call("Read",first);
+            if(bytes==null) return;
+            if(!Equal(bytes,reply)) throw new Exception("round trip");
+            step=3;
+            string received=BitConverter.ToString(bytes,26,32).Replace("-","");
+            Debug.Log("[BZ Smoke] PASS Steam sockets local 20-byte request and 58-byte reply profile="+received);
+        }
+    }
+
+    private void Update()
+    {
+        if(finished) return;
+        double now=timer.Elapsed.TotalSeconds;
+        if(now>110) { Finish("TIMEOUT"); return; }
+        try
+        {
+            var join=Mod("SteamJoin");
+            if(join==null) { Finish("Missing coop plugin"); return; }
+            var sync=Mod("ManagedSync");
+            var runtime=UnityEngine.Object.FindObjectOfType(Mod("Runtime")) as Component;
+            bool live=runtime!=null && runtime.GetComponent<SceneCleanerPreserve>()!=null;
+            bool ready=(bool)AccessTools.Method(join,"Ready").Invoke(null,null);
+            bool busy=(bool)Property(join,"Busy");
+            bool failed=(bool)AccessTools.Field(sync,"Failed").GetValue(null);
+            int size=(int)Property(sync,"Size");
+            if(gateway==null) gateway=AccessTools.Field(join,"gateway").GetValue(null);
+            NetworkStatus(now);
+            if(now>=next)
+            {
+                next=now+5;
+                Debug.Log("[BZ Smoke] xmenu="+SceneManager.GetSceneByName("XMenu").isLoaded+
+                    " ui="+uGUI.isInitialized+" mainMenu="+(uGUI_MainMenu.main!=null)+
+                    " rightSide="+(MainMenuRightSide.main!=null)+" steamServices="+
+                    (PlatformUtils.main.GetServices() is PlatformServicesSteam));
+                Debug.Log("[BZ Smoke] scene="+SceneManager.GetActiveScene().name+" menu="+ready+" busy="+busy+
+                    " runtime="+live+" bridgeFailed="+failed+" settingsBytes="+size+" steam="+(gateway!=null)+
+                    " auth="+auth+" SteamRelay="+relay+" NetBirdBusy="+networkBusy);
+            }
+            if(gateway!=null && step<3)
+            {
+                try { LocalTransport(); }
+                catch(Exception e)
+                {
+                    Debug.LogError("[BZ Smoke] Steam check failed step="+step+" "+e.GetBaseException().GetType().Name);
+                    step=4;
+                }
+            }
+            if(ready && readySince==0) readySince=now;
+            if(ready && now-readySince>5 && !menuPass && live && !busy && !failed && size==16 &&
+               step==3 && listen && quiet && selfBlocked && actualFrames)
+            {
+                menuPass=true;
+                Debug.Log("[BZ Smoke] PASS menu, managed profile and Steam guard");
+            }
+            if(ready && now-readySince>15 && ((menuPass && auth && relay && (!SteamSmoke.Live ||
+                (networkPass && netReady && !networkBusy))) || (now-readySince>60 && !networkBusy)))
+            {
+                Debug.Log("[BZ Smoke] menu="+ready+" busy="+busy+" runtime="+live+" bridgeFailed="+failed+
+                    " settingsBytes="+size+" steam="+(gateway!=null));
+                Debug.Log("[BZ Smoke] Steam auth="+auth+" relay="+relay+" NetBirdReady="+netReady+" NetBirdBusy="+networkBusy);
+                Finish(menuPass && live && !busy && !failed && auth && relay &&
+                    (!SteamSmoke.Live || (networkPass && netReady && !networkBusy)) ? "PASS single launch" : "PARTIAL");
+            }
+        }
+        catch(Exception ex)
+        {
+            var err=ex.GetBaseException();
+            Debug.LogError("[BZ Smoke] step="+step+" "+err.GetType().Name+" "+err.StackTrace);
+            Finish("FAIL");
+        }
+    }
+}

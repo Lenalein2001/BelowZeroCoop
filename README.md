@@ -1,31 +1,38 @@
 # Below Zero Co-op
 
-[Download the latest launcher for Windows](https://github.com/Lenalein2001/BelowZeroCoop-Releases/releases/latest)
+Play **Subnautica: Below Zero** with friends on Steam for Windows. The same launcher prepares both PCs, installs BZ Multiplayer and keeps supported gameplay settings in sync with the host.
 
-Open the **BelowZeroCoop** EXE from the release. You only need the EXE. The launcher reads the small `.receipt` file automatically.
+[**Download the Windows launcher**](https://github.com/Lenalein2001/BelowZeroCoop/releases/latest) · [Player guide](pack/README.md) · [Build from source](CONTRIBUTING.md) · [Report a problem](https://github.com/Lenalein2001/BelowZeroCoop/issues)
 
-This is an unofficial co-op launcher for **Subnautica: Below Zero** on Steam for Windows x64. It targets Steam build 20245197 and [BZ Multiplayer 3.0.5](https://subnauticamultiplayer.com/download). You need your own copy of the game. Back up your save before trying the pack.
+## Play together
 
-## Play with friends
+1. Close the game. Each player opens `BelowZeroCoop-0.13.0.exe`. The first run downloads the multiplayer files and libraries.
+2. If the launcher offers **Set up NetBird**, select it and approve the Windows prompt. Wait for **Ready for Steam**.
+3. The host chooses **Play Below Zero** and opens a multiplayer world. Guests right-click the host in Steam Friends & Chat and choose **Join Game**. If the option is missing, use the BZ MP invite code.
 
-1. Close the game and run the launcher on each PC. It installs the supported multiplayer files and co-op mods. The first setup needs an internet connection.
-2. If you see **Set up NetBird**, select it and approve the Windows prompt. Wait for **Ready for Steam**.
-3. The host chooses **Play Below Zero** and opens a multiplayer world. Guests right-click the host in Steam Friends & Chat and select **Join Game**.
+You need your own Steam copy of Below Zero, build 20245197, on Windows x64. This release targets **BZ Multiplayer 3.0.5**. Back up your save before adding mods. Keep the pack installed for worlds that use its storage or equipment upgrades.
 
-Use **Options → BZ Mods** to adjust the supported rules on the host. Changes sync while you play. Only enable extra plugins from people you trust. Third-party plugins can run code on your PC.
+## What the pack adds
 
-## Updates
+- The host sets gameplay rules in **Options → BZ Mods**. Supported changes reach connected guests during play.
+- The standard pack includes Map, vehicle upgrades, sorting lockers, dock unloaders, crafting tools and the Tech Pistol.
+- Friends can receive the host's shared plugins. Review unfamiliar downloads before trusting them. Plugins run code on your PC.
 
-Open the launcher or its **Play Below Zero Co-op** shortcut before you join. Version 0.13.0 and later check the latest release here and verify its signature before installing. No GitHub account is required. If the check fails, choose **Check setup** to retry or keep using your existing installation.
+## Updating from 0.13.0
 
-Joining directly through Steam skips the startup check. Friends using 0.12.0 or later can still get a newer signed launcher from the host. Choose **Yes** to restart and rejoin, or open the launcher after playing to finish the update.
+This project has moved to **BelowZeroCoop**. Version 0.13.0 can read the update notice, but its downloader rejects the redirected address. When the next version ships, download it once from [Releases](https://github.com/Lenalein2001/BelowZeroCoop/releases) or join a friend running the newer signed version through Steam. You don't need to change anything today.
 
-The release signature is checked by the launcher. Windows may still show an unknown publisher. Only download the first copy from this repository's [releases](https://github.com/Lenalein2001/BelowZeroCoop-Releases/releases).
+## Explore the source
 
-## Credits
+| Area | Start here |
+| --- | --- |
+| Windows launcher and NetBird setup | [Launcher](pack/launcher/) |
+| Setup, profile transfers and updates | [Sync helper](pack/src/Sync/) |
+| Multiplayer integration and host rules | [Co-op](pack/src/Coop/) |
+| Gameplay, solo mode and readouts | [Shared code](pack/src/Shared/), [Solo](pack/src/Solo/), [Readouts](pack/src/Readouts/) |
+| Plugin compatibility and settings | [Managed plugins](pack/src/Managed/) |
+| Tests and original artwork | [Tests](pack/tests/), [Art tools](pack/art/) |
 
-- The launcher gets multiplayer files from [BZ Multiplayer](https://subnauticamultiplayer.com/) and uses [BepInEx](https://github.com/toebeann/BepInEx.SubnauticaZero) and [Nautilus](https://github.com/SubnauticaModding/Nautilus).
-- The standard pack includes [Map 1.3.0 by newman55](https://www.nexusmods.com/subnauticabelowzero/mods/15) with its original files unchanged.
-- The launcher loads the [Tech Pistol artwork by MrPurple6411](https://github.com/MrPurple6411/My-Subnautica-Mods/tree/d1504763a3631bae73f5031bc50e5c4924532798/TechPistol), based on the original mod by Coticvo. License notices ship with the launcher.
+`main` contains the source for **0.13.0**. Its original release tag predates the source publication. Use [the source on main](https://github.com/Lenalein2001/BelowZeroCoop/archive/refs/heads/main.zip) to build it. The launcher reads `BelowZeroCoop.receipt` automatically.
 
-This repository hosts launcher releases. The source archives GitHub creates automatically contain documentation and the update receipt.
+This unofficial community project is independent of Unknown Worlds and the BZ Multiplayer team. The project's original code and artwork are available under the [MIT license](LICENSE). See [credits and third-party notices](THIRD_PARTY.md) for the other components.

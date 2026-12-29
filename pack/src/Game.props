@@ -1,0 +1,14 @@
+<Project>
+  <PropertyGroup>
+    <TargetFramework>net472</TargetFramework>
+    <EnableDefaultCompileItems>false</EnableDefaultCompileItems>
+  </PropertyGroup>
+  <ItemGroup>
+    <Compile Include="Shared\*.cs" />
+    <EmbeddedResource Include="Icons\*.png" LogicalName="BelowZeroMods.%(Filename).png" />
+    <Reference Include="$(Managed)\UnityEngine*.dll;$(Managed)\Unity.TextMeshPro.dll;$(Managed)\Assembly-CSharp-firstpass.dll;$(Managed)\FMODUnity.dll">
+      <Private>false</Private>
+    </Reference>
+  </ItemGroup>
+  <Import Project="PistolModel.props" />
+</Project>

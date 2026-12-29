@@ -1,0 +1,19 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>net472</TargetFramework>
+    <OutputType>Exe</OutputType>
+    <PlatformTarget>x64</PlatformTarget>
+  </PropertyGroup>
+  <ItemGroup>
+    <Reference Include="System.IO.Compression" />
+    <Reference Include="System.IO.Compression.FileSystem" />
+    <Reference Include="$(Managed)\com.rlabrecque.steamworks.net.dll" Private="false" />
+    <Reference Include="$(BepDir)\core\Mono.Cecil.dll" Private="true" />
+    <!-- The desktop CLR requires the exact strong-named dependency for the MP serializer. -->
+    <PackageReference Include="System.Runtime.CompilerServices.Unsafe" Version="6.0.0" />
+    <ProjectReference Include="..\src\BelowZeroCoopMods.csproj" Private="false" />
+    <Reference Include="$(Managed)\UnityEngine*.dll;$(Managed)\Unity.TextMeshPro.dll;$(Managed)\Assembly-CSharp-firstpass.dll;$(MpDir)\Core\Assembly-CSharp.dll;$(MpDir)\Dependencies\0Harmony.dll;$(MpDir)\Dependencies\Subnautica.*.dll;$(MpDir)\Dependencies\LiteNetLib.dll;$(MpDir)\Plugins\Subnautica.Client.dll;$(MpDir)\Plugins\Subnautica.Events.dll;$(MpDir)\Dependencies\MessagePack*.dll">
+      <Private>false</Private>
+    </Reference>
+  </ItemGroup>
+</Project>

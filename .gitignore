@@ -1,0 +1,32 @@
+# Local builds and developer tools
+[Bb]in/
+[Oo]bj/
+out/
+.vs/
+.idea/
+*.user
+*.suo
+*.pdb
+__pycache__/
+*.pyc
+art/**/Preview.png
+
+# Game installs, player data, archives and private signing files
+*.exe
+*.dll
+*.zip
+*.7z
+*.log
+*.cfg
+*.save
+*.key
+*.pem
+*.p12
+*.pfx
+*.snk
+.env
+.env.*
+BepInEx*/
+SubnauticaZero_Data/
+Saves/
+Backups/

@@ -133,7 +133,7 @@ internal static partial class GuestSetup
                 try
                 {
                     var request=WebRequest.CreateHttp(address);
-                    request.UserAgent="BelowZeroCoop/0.13.0 (Windows; BZ Multiplayer 3.0.5)";
+                    request.UserAgent="BelowZeroCoop/0.14.0 (Windows; BZ Multiplayer 3.0.5)";
                     request.AllowAutoRedirect=false;
                     request.AutomaticDecompression=DecompressionMethods.None;
                     request.Timeout=15000;
@@ -245,7 +245,7 @@ internal static partial class GuestSetup
             Queue(MultiplayerRelease.Credits,app,"App/credits.json");
         }
 
-        private byte[] Obtain(Pin pin)
+        private byte[] LocalCopy(Pin pin)
         {
             // A second copy may already be available from a prior setup.
             if(pin==MultiplayerRelease.NetBird || pin==MultiplayerRelease.Core)
@@ -256,6 +256,11 @@ internal static partial class GuestSetup
                 foreach(string file in candidates)
                     if(Digest(file)==pin.Hash)return PreviousBytes(file,pin.Hash);
             }
+            return null;
+        }
+
+        private byte[] Obtain(Pin pin)
+        {
             byte[] data;
             try { data=Fetch(pin.Source,pin.Size); }
             catch(Exception e) when(e is IOException || e is WebException || e is InvalidDataException || e is ObjectDisposedException)
@@ -268,7 +273,7 @@ internal static partial class GuestSetup
 
         private void Download()
         {
-            var groups=changes.Where(c=>c.File!=null).GroupBy(c=>c.File).ToArray();
+            var groups=changes.Where(c=>c.File!=null && c.Data==null).GroupBy(c=>c.File).ToArray();
             if(groups.Length==0)return;
             int done=0;
             void Update(string file) => progress?.Invoke("Preparing BZ MP "+Release+" ("+done+" of "+groups.Length+")   "+file);
@@ -301,7 +306,16 @@ internal static partial class GuestSetup
                 throw new IOException("An unfamiliar NetBird client is installed. Check the BZ MP network files before continuing.");
             if(oldActive)Queue(MultiplayerRelease.Core,game,"Steam/Assembly-CSharp.dll",live);
             QueueAppFiles();
-            Manifest(changes.Count!=0);
+            // A missing second copy of the active assembly or NetBird can
+            // be restored offline. Require the exact signed-build hash and
+            // a compatible manifest before changing anything.
+            if(!readOnly)
+                foreach(var group in changes.GroupBy(c=>c.File))
+                {
+                    var bytes=LocalCopy(group.Key);
+                    if(bytes!=null)foreach(var item in group)item.Data=bytes;
+                }
+            Manifest(changes.Any(item=>item.Data==null));
             if(readOnly)return null;
             Download();
             Program.CheckClosed();

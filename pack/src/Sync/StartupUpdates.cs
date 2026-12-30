@@ -11,10 +11,10 @@ namespace BelowZeroMods;
 // choose the update server, executable path or key.
 internal static class ReleaseChannel
 {
-    internal const string Releases="https://github.com/Lenalein2001/BelowZeroCoop-Releases/releases/";
+    internal const string Releases="https://github.com/Lenalein2001/BelowZeroCoop/releases/";
     // Keep the tiny signed receipt on the raw CDN. An ordinary launch needs
     // neither the releases API nor a redirect to a temporary asset URL.
-    internal const string Latest="https://raw.githubusercontent.com/Lenalein2001/BelowZeroCoop-Releases/main/BelowZeroCoop.receipt";
+    internal const string Latest="https://raw.githubusercontent.com/Lenalein2001/BelowZeroCoop/main/BelowZeroCoop.receipt";
     internal static string Asset(int version)
     {
         string v=LauncherRelease.Name(version);
@@ -138,7 +138,10 @@ internal static partial class GuestSetup
             if(release.Version<current)return "ahead";
             if(release.Version==current)
             {
-                if(active?.Version==current && active.Digest!=release.Digest)throw new InvalidDataException();
+                // First startup of the public EXE can still have a private
+                // test receipt. Setup verifies the actual image before use.
+                if(active?.Version==current && active.Digest!=release.Digest && !PreviousTest(active,release))
+                    throw new InvalidDataException();
                 return "current";
             }
             if(pending!=null && (pending.Version>release.Version ||

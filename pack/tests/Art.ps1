@@ -10,8 +10,7 @@ $bep=Join-Path $GameDir 'BepInEx'
 if (![IO.File]::Exists("$bep\core\Mono.Cecil.dll")) { $bep+='.solo' }
 [void][Reflection.Assembly]::LoadFrom("$bep\core\Mono.Cecil.dll")
 Add-Type -AssemblyName System.Drawing
-$icons=@(Get-ChildItem -LiteralPath "$root\src\Icons" -Filter '*.png' -File)
-if ($icons.Count -ne 11) { throw 'Expected eleven item icons.' }
+$icons=@(Get-Item -LiteralPath "$root\src\Icons\BZTechPistol.png")
 $hashes=@{}
 foreach($file in $icons) {
     $bmp=[Drawing.Bitmap]::new($file.FullName)
@@ -30,8 +29,7 @@ foreach($file in $icons) {
     } finally { $bmp.Dispose() }
     $hashes['BelowZeroMods.'+$file.Name]=(Get-FileHash -LiteralPath $file.FullName).Hash
 }
-if (@($hashes.Values|Sort-Object -Unique).Count -ne 11) { throw 'Duplicate icon.' }
-"PASS eleven distinct 128x128 RGBA icons with clear edges"
+"PASS fallback pistol icon is 128x128 RGBA with clear edges"
 $hashes['BelowZeroMods.TechPistol.mesh']=(Get-FileHash -LiteralPath "$root\src\Pistol\TechPistol.mesh").Hash
 foreach ($name in 'BelowZeroCoopMods','BelowZeroSolo') {
     $file="$root\src\bin\$name\Release\net472\$name.dll"
@@ -53,6 +51,6 @@ foreach ($name in 'BelowZeroCoopMods','BelowZeroSolo') {
             finally { $stream.Dispose() }
             if($actual -ne $hashes[$res.Name]) { throw "Changed embedded data in $name for $($res.Name)" }
         }
-        "PASS $name artwork matches all eleven icon files and the original fallback mesh"
+        "PASS $name embeds only the pistol fallback art, with no legacy sorter or upgrade illustrations"
     } finally { $mod.Dispose() }
 }

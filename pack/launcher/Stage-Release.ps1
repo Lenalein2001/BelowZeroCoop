@@ -73,6 +73,12 @@ $sync=[Reflection.Assembly]::Load($tools)
 $guest=@('Open-BZMP.ps1','Switch-BZ.ps1','Open BZ MP.cmd','Check BZ Mods.cmd','Use Local BZ Mods.cmd','Share BZ Mods.cmd','Stop Sharing BZ Mods.cmd','BZ Coop.cmd','BZ Solo.cmd','README.md')
 Test-ReleaseNames $sync (@('Guest.BZCoopLauncher.exe','TechPistol-NOTICE.txt','GuestCorePin','GuestReadoutsPin')+@($guest|ForEach-Object {"Guest.$_"}))
 foreach($name in $guest){Test-ReleaseBytes $name (Read-ReleaseResource $sync "Guest.$name") "$root\$name"}
+$guide=[Text.Encoding]::UTF8.GetString((Read-ReleaseResource $sync 'Guest.README.md'))
+if(!$guide.Contains("BelowZeroCoop-$label.exe") -or !$guide.Contains('Check for updates') -or
+   $guide -match '(?i)hit at release|damage can register just before|local test build|public release is still'){
+    throw 'The embedded guide does not describe the public launcher.'
+}
+"PASS embedded player guide and public version $label"
 Test-ReleaseBytes 'TechPistol-NOTICE.txt' (Read-ReleaseResource $sync 'TechPistol-NOTICE.txt') "$root\src\Sync\TechPistol-NOTICE.txt"
 Test-ReleaseBytes 'BZCoopLauncher.exe' (Read-ReleaseResource $sync 'Guest.BZCoopLauncher.exe') "$root\src\obj\BZModSync\Release\guest\BZCoopLauncher.exe"
 foreach($name in 'GuestCorePin','GuestReadoutsPin'){Test-ReleaseBytes $name (Read-ReleaseResource $sync $name)}
@@ -96,8 +102,7 @@ $hud=Read-ReleaseField $profile 'Bytes'
 Test-ReleasePrivacy 'Readouts' $hud
 Test-ReleaseBytes 'Readouts profile' $hud
 $plugin=[Reflection.Assembly]::Load($core)
-$icons=Get-ChildItem -LiteralPath "$root\src\Icons" -File -Filter '*.png'
-if($icons.Count -ne 11){throw 'Review icon inventory first.'}
+$icons=@(Get-Item -LiteralPath "$root\src\Icons\BZTechPistol.png")
 Test-ReleaseNames $plugin (@('BelowZeroManaged.dll','BelowZeroMods.TechPistol.mesh')+@($icons|ForEach-Object {"BelowZeroMods.$($_.Name)"}))
 foreach($file in $icons){Test-ReleaseBytes $file.Name (Read-ReleaseResource $plugin "BelowZeroMods.$($file.Name)") $file.FullName}
 Test-ReleaseBytes 'TechPistol.mesh' (Read-ReleaseResource $plugin 'BelowZeroMods.TechPistol.mesh') "$root\src\Pistol\TechPistol.mesh"

@@ -16,7 +16,7 @@ internal static class ArtworkDownload
     private static byte[] Fetch()
     {
         var request = WebRequest.CreateHttp(Source);
-        request.UserAgent = "BelowZeroCoopMods/0.13.0";
+        request.UserAgent = "BelowZeroCoopMods/0.14.0";
         request.AllowAutoRedirect = false;
         request.AutomaticDecompression = DecompressionMethods.None;
         request.Timeout = 15000;

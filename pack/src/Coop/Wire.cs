@@ -7,7 +7,7 @@ internal static class Wire
 {
     // 0xc1 is reserved in MessagePack. No native 3.0.5 packet starts with it.
     private static readonly byte[] Magic = { 0xc1, 0x42, 0x5a, 0x43, 0x4d };
-    internal const byte Schema = 9;
+    internal const byte Schema = 14;
     internal const int HelloLength = 5 + 1 + 16 + 32 + 32;
     internal static int SnapshotLength => HelloLength + 8 + 2 * Rules.Options.Length + ManagedSync.Size;
 
@@ -87,6 +87,7 @@ internal static class Wire
 internal sealed class GuestState
 {
     internal readonly Guid Nonce;
+    internal readonly IconStream.Receiver Icons=new();
     internal byte[] SteamProfile;
     internal SteamReturn Rejoin;
     internal bool AcceptsOffer(byte[] id) => SteamProfile==null || System.Linq.Enumerable.SequenceEqual(SteamProfile,id);

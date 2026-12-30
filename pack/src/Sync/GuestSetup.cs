@@ -27,7 +27,11 @@ internal static partial class GuestSetup
         ["366D3C4C3A24AF8E6F7FE84D72E2DE8B873772CB1207DA8ECFC6E3B588AFA485"]="0.9.0",
         ["03605A3A00CE9281EA04C772D0806D73C36B37E1672A73A446004F9B95ED8994"]="0.10.0",
         ["3665E0AB871B3CE99251D398CDD7A77F3A62839916E65FAEB8D98D0B585571AE"]="0.11.0",
-        ["B07A73A48770B70D6B45B34ECB9A3BFE2D55DC9A5B5350B3F33072E096FEDF91"]="0.12.0"
+        ["B07A73A48770B70D6B45B34ECB9A3BFE2D55DC9A5B5350B3F33072E096FEDF91"]="0.12.0",
+        ["CD3441EE0B9E67AC9BF8FD335B7C04A1D877E51176AD5B84946A73F453F3A276"]="0.13.0",
+        ["8C088B237810CF8AAA1DDEE7ACEBA06B666CDECD3FDDEAFEF12DF8F3B907C9F2"]="0.14.0-D9B0B216",
+        ["C345D3AB7F2AFA40F29A2A510558EBDCEFB9D35AC6A3774781C2E8F6412D18F9"]="0.14.0-862BB11E",
+        ["324F1DB2820C802C91B55E3CDA8D5FB29FBBFDF7D2992748AC719677AACAB342"]="0.14.0-BD13E5AF"
     };
 
     private static readonly string[] Tools={
@@ -189,11 +193,17 @@ internal static partial class GuestSetup
         return existing;
     }
 
-    private static string PrepareTools(string home,byte[] helper=null)
+    private static string PrepareTools(string home,byte[] helper=null,Activation repair=null)
     {
         string dir=Path.Combine(home,helper==null?"Guest":"Shared",typeof(GuestSetup).Assembly.GetName().Version.ToString(3));
-        foreach(var name in Tools) GuestBundle.PutOnce(Path.Combine(dir,name),GuestBundle.Resource("Guest."+name));
-        GuestBundle.PutOnce(Path.Combine(dir,"BZModSync.exe"),helper??GuestBundle.ReadFile(GuestBundle.Executable,4*1024*1024));
+        void Install(string name,byte[] bytes)
+        {
+            string path=Path.Combine(dir,name);
+            if(repair==null) GuestBundle.PutOnce(path,bytes);
+            else repair.Tool(path,bytes);
+        }
+        foreach(var name in Tools) Install(name,GuestBundle.Resource("Guest."+name));
+        Install("BZModSync.exe",helper??GuestBundle.ReadFile(GuestBundle.Executable,4*1024*1024));
         return dir;
     }
 
@@ -224,7 +234,7 @@ internal static partial class GuestSetup
         var created=new List<string>();
         try
         {
-            GuestLibraries.Prepare(stage,game,pack.Nautilus);
+            GuestLibraries.Prepare(stage,game,pack.Nautilus,repair?path:null);
             foreach(var pair in pack.Maps)
             {
                 var dest=Path.Combine(stage,"plugins","SubnauticaMap_BZ",pair.Key);
@@ -239,6 +249,7 @@ internal static partial class GuestSetup
                 GuestBundle.PutOnce(notice,Encoding.UTF8.GetBytes(GuestBundle.MapCredit));
             }
             // A suffix on the full digest can put nested map files over MAX_PATH.
+            Program.CheckClosed();
             string saved=Path.Combine(Path.GetDirectoryName(path),"previous-"+Guid.NewGuid().ToString("N"));
             if(repair)
             {
@@ -270,7 +281,7 @@ internal static partial class GuestSetup
         return runtimeId;
     }
 
-    private sealed class Activation : IDisposable
+    private sealed partial class Activation : IDisposable
     {
         private readonly Stack<Action> undo=new();
         internal void RemovePointer(string path,string expected)

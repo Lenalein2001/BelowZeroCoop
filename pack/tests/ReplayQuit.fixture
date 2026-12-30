@@ -1,0 +1,118 @@
+// Run from a fresh scratch directory as UnityEngine.CoreModule.exe, never
+// from the game folder. The game and graphics driver are not initialized.
+// Arguments: packaged co-op DLL, observations file, optional "baseline".
+// The diagnostic format is captured on either side of Application.quitting.
+using System;
+using System.IO;
+using System.Linq;
+using System.Reflection;
+using System.Text.RegularExpressions;
+
+namespace UnityEngine
+{
+    public class Object
+    {
+        public string name { get; set; }
+        public static implicit operator bool(Object obj) { return obj != null; }
+    }
+
+    public class GameObject : Object
+    {
+        public SceneManagement.Scene scene { get; set; }
+    }
+    public class Component : Object { public GameObject gameObject { get; set; } }
+    public class RenderTexture : Object
+    {
+        public bool live;
+        public bool IsCreated() { return live; }
+    }
+    public class Camera : Component
+    {
+        public RenderTexture texture;
+        public bool stale;
+        public int writes;
+        public RenderTexture targetTexture
+        {
+            get { if (stale) throw new InvalidOperationException(); return texture; }
+            set { if (value != null) throw new Exception("Unexpected binding"); texture = value; writes++; }
+        }
+    }
+
+    public static class Resources
+    {
+        public static Camera[] cameras;
+        public static T[] FindObjectsOfTypeAll<T>() { return cameras.Cast<T>().ToArray(); }
+    }
+    public static class Debug
+    {
+        public static int warnings;
+        public static void Log(object value) { Console.WriteLine(value); }
+        public static void LogWarning(object value) { warnings++; }
+    }
+
+    internal static class Replay
+    {
+        private static Camera[] Entries(string[] trace, string phase)
+        {
+            var pattern = new Regex(@"^\d\d:\d\d:\d\d\.\d{3} TARGET quit-" + phase +
+                @" (.+) -> (.+) scene=(True|False) enabled=(True|False) live=(True|False)\s*$");
+            return trace.Select(line => pattern.Match(line)).Where(m => m.Success).Select(m =>
+                new Camera {
+                    name = m.Groups[1].Value,
+                    gameObject = new GameObject { scene = new SceneManagement.Scene { valid = bool.Parse(m.Groups[3].Value) } },
+                    texture = new RenderTexture { name = m.Groups[2].Value, live = bool.Parse(m.Groups[5].Value) }
+                }).ToArray();
+        }
+
+        private static string[] Names(Camera[] cameras)
+        {
+            return cameras.Where(c => c.texture != null).Select(c => c.name + " -> " + c.texture.name)
+                .OrderBy(x => x, StringComparer.Ordinal).ToArray();
+        }
+
+        private static void Check(bool ok, string issue)
+        {
+            if (!ok) throw new InvalidOperationException(issue);
+        }
+
+        private static int Main(string[] args)
+        {
+            bool baseline = args.Length == 3 && args[2] == "baseline";
+            Check(args.Length == 2 || baseline, "Expected plugin and diagnostic trace");
+            var trace = File.ReadAllLines(args[1]);
+            var before = Entries(trace, "start");
+            var after = Entries(trace, "end");
+            Check(before.Length == 6 && Names(before).Distinct().Count() == 6 &&
+                before.Count(c => c.texture.live) == 3 && after.Length == 3, "Expected the original six-camera failure trace");
+            var cleanup = Assembly.LoadFrom(args[0]).GetType("BelowZeroMods.MultiplayerLifecycle", true)
+                .GetMethod("DetachQuitTargets", BindingFlags.Static | BindingFlags.NonPublic);
+            Resources.cameras = before;
+            cleanup.Invoke(null, null);
+            var remaining = Names(before);
+            Check(Debug.warnings == 0, "Unexpected exception during cleanup");
+            Check(baseline ? remaining.SequenceEqual(Names(after)) : remaining.Length == 0, "Incorrect remaining camera targets");
+            Console.WriteLine("PASS trace replay, " + remaining.Length + " of 6 still attached. " +
+                (baseline ? "Exact original quit-end bindings reproduced." : "All known targets detached."));
+            if (baseline) return 0;
+
+            var unrelated = new Camera { name = before[0].name, texture = new RenderTexture { name = "Another target" } };
+            var stale = new Camera { stale = true };
+            var replacement = Entries(trace, "start")[0];
+            Resources.cameras = new Camera[] { null, stale, unrelated, replacement }.Concat(before).ToArray();
+            cleanup.Invoke(null, null);
+            Check(Debug.warnings == 1 && replacement.writes == 1 && unrelated.writes == 0 &&
+                before.All(c => c.writes == 1), "Repeat, stale or replacement handling");
+            Console.WriteLine("PASS repeated shutdown preserves an unrelated target and continues after a stale camera.");
+            return 0;
+        }
+    }
+}
+
+namespace UnityEngine.SceneManagement
+{
+    public struct Scene
+    {
+        public bool valid;
+        public bool IsValid() { return valid; }
+    }
+}

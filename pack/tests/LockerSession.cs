@@ -29,6 +29,8 @@ internal static partial class Integration
         var h=new Harmony("bz.tests.lockerwire");
         h.CreateClassProcessor(typeof(LockerAuthority)).Patch();
         h.CreateClassProcessor(typeof(SortBulkHost)).Patch();
+        h.CreateClassProcessor(typeof(MonitorHost)).Patch();
+        var monitor=new Subnautica.Server.Processors.Building.MetadataRequestProcessor();
         var listeners=Enumerable.Range(0,3).Select(_=>new EventBasedNetListener()).ToArray();
         var nodes=listeners.Select(l=>new NetManager(l){IPv6Enabled=false,ChannelsCount=4,AutoRecycle=true,UpdateTime=2}).ToArray();
         var server=(Server)FormatterServices.GetUninitializedObject(typeof(Server));
@@ -65,12 +67,18 @@ internal static partial class Integration
         listeners[0].PeerConnectedEvent+=peer=>{
             string id=peer.ToString();
             server.Players.Add(id,new AuthorizationProfile{IpPortAddress=id,NetPeer=peer,UniqueId=id,
+                PlayerId=(byte)(server.Players.Count+1),Health=90,SubrootId="base",InventoryItems=Metadata.StorageContainer.Create(2,2),
                 IsAuthorized=true,IsFullConnected=true,Position=new ZeroVector3(1,1,1)});
         };
         listeners[0].NetworkReceiveEvent+=(peer,reader,channel,delivery)=>{
             var request=(MetadataComponentArgs)NetworkTools.Deserialize<NetworkPacket>(reader.GetRemainingBytesSegment());
             Check(channel==request.ChannelId && delivery==DeliveryMethod.ReliableOrdered,"ordered locker request");
             var user=server.Players[peer.ToString()];
+            if(MonitorItems.IsScreen(request.TechType))
+            {
+                processorOutcomes.Add(monitor.OnExecute(user,request));
+                return;
+            }
             request.TechType=target.TechType;
             processorOutcomes.Add(native.OnDataReceived(user,request,target));
         };
@@ -109,6 +117,23 @@ internal static partial class Integration
                 Await(()=>server.Players.Count==i && nodes[i].ConnectedPeersCount==1,"locker guest joined");
                 if(i==1) server.Logices.Interact.List[server.Players.Keys.Single()]=target.UniqueId;
             }
+            var clockPlayer = server.Players.Values.First();
+            var clockPeer = clockPlayer.NetPeer;
+            Check(SortBulkHost.HostHeartbeat(server,clockPeer)==null,"guest heartbeat cannot trigger work");
+            clockPlayer.IsHost = true;
+            Check(ReferenceEquals(SortBulkHost.HostHeartbeat(server,clockPeer),clockPlayer),
+                "connected in-process host can keep storage moving without movement packets");
+            clockPlayer.IsFullConnected = false;
+            Check(SortBulkHost.HostHeartbeat(server,clockPeer)==null,"loading host heartbeat ignored");
+            clockPlayer.IsFullConnected = true;
+            clockPlayer.IsAuthorized = false;
+            Check(SortBulkHost.HostHeartbeat(server,clockPeer)==null,"unauthorized heartbeat ignored");
+            clockPlayer.IsAuthorized = true;
+            clockPlayer.NetPeer = server.Players.Values.Last().NetPeer;
+            Check(SortBulkHost.HostHeartbeat(server,clockPeer)==null &&
+                SortBulkHost.HostHeartbeat(server,nodes[1].FirstPeer)==null,"stale and foreign peer ignored");
+            clockPlayer.NetPeer = clockPeer;
+            clockPlayer.IsHost = false;
             var edit=LockerProfile.Decode(original);
             edit.Name="Étain";
             edit.Colors[2]="F0CF44";
@@ -162,10 +187,70 @@ internal static partial class Integration
             Check(final.Sign.Text==bin.Sign.Text && final.Items.Single().ItemId=="cargo" &&
                 final.Items.Single().Item[1]==47 && cargo.Items.Count==0 && ((Metadata.StorageContainer)buffer.Component).Items.Count==0,
                 "host reload preserves exactly one item and profile");
+
+            var home=System.IO.Path.Combine(Scratch,"screen-loop-"+Guid.NewGuid().ToString("N"));
+            System.IO.Directory.CreateDirectory(home);
+            VortexPolicy.Bind(ModSet.Capture(home).WithFiles(new Dictionary<string,byte[]>{
+                {VortexPolicy.Path,VortexPolicy.Encode(new[]{"ResourceMonitor"})}}));
+            var display=Build("wall",MonitorItems.Small);
+            foreach(var c in clients)c.Clear();
+            processorOutcomes.Clear();
+            void Click(int peer,string data)
+            {
+                var msg=MonitorHost.Packet(display.UniqueId,display.TechType,data);
+                nodes[peer].FirstPeer.Send(msg.Serialize(),msg.ChannelId,msg.DeliveryMethod);
+            }
+            string Reply(int index,MonitorHost.Result status,int remaining)
+            {
+                var packet=(MetadataComponentArgs)clients[0][index];
+                Check(MonitorHost.Read(Text(packet),out var code,out var result,out var rows) && result==status &&
+                    (remaining==0?rows.Count==0:rows[TechType.Quartz]==remaining),"stock reply "+status);
+                AccessTools.Field(typeof(ResourceScreen),"waiting").SetValue(null,display.UniqueId);
+                var receiver=new Subnautica.Client.Synchronizations.Processors.Building.MetadataRequestProcessor();
+                Check(receiver.OnDataReceived(packet) && AccessTools.Field(typeof(ResourceScreen),"response").GetValue(null)!=null,
+                    "client received targeted display data");
+                AccessTools.Field(typeof(ResourceScreen),"response").SetValue(null,null);
+                return code+"|"+(int)TechType.Quartz;
+            }
+            Click(1,"list");
+            Await(()=>clients[0].Count==1,"monitor initial reply");
+            string ask=Reply(0,MonitorHost.Result.Ready,1);
+            Check(clients[1].Count==0,"no private reply to other guest");
+            settings.SetValue(null,Rules.Default.With(Key.MonitorTake,0));
+            Thread.Sleep(150);
+            Click(1,ask);
+            Await(()=>clients[0].Count==2,"host turned off withdrawals after showing stock");
+            ask=Reply(1,MonitorHost.Result.ReadOnly,1);
+            Check(bin.Items.Count==1 && clients[1].Count==0,"read-only view leaves locker alone");
+            settings.SetValue(null,Rules.Default);
+            Click(2,ask);
+            Await(()=>clients[1].Count==1,"another guest cannot reuse an offer");
+            Check(MonitorHost.Read(Text(clients[1][0]),out _,out var denied,out _) && denied==MonitorHost.Result.Changed &&
+                bin.Items.Count==1,"receipt bound to requesting player");
+            Thread.Sleep(150);
+            Click(1,ask);
+            Await(()=>clients[0].Count==4 && clients[1].Count==2,"one native pickup to each guest and one private reply");
+            Reply(3,MonitorHost.Result.Taken,0);
+            foreach(var change in new[]{clients[0][2],clients[1][1]})
+                Check(change.GetPacketOwnerId()==1 && change is MetadataComponentArgs{UniqueId:"locker",Component:Metadata.StorageLocker move} &&
+                    !move.IsAdded && move.WorldPickupItem.GetItemId()=="cargo","both peers see the same debit and owner");
+            var inventory=server.Players.Values.Single(p=>p.PlayerId==1).InventoryItems;
+            Check(inventory.Items.Single().Item[1]==47 && bin.Items.Count==0 &&
+                server.Players.Values.Single(p=>p.PlayerId==2).InventoryItems.Items.Count==0,"one byte-preserving move");
+            Thread.Sleep(150);
+            Click(1,ask);
+            Await(()=>clients[0].Count==5,"stale request reply");
+            Reply(4,MonitorHost.Result.Changed,0);
+            var finalBase=NetworkTools.Deserialize<Construction>(NetworkTools.Serialize(server.Storages.Construction.Storage));
+            Check(clients[1].Count==2 && inventory.Items.Count==1 &&
+                finalBase.Constructions["wall"].TechType==MonitorItems.Small &&
+                ((Metadata.StorageContainer)finalBase.Constructions["locker"].Component).Items.Count==0,"no duplicate after save");
+            Console.WriteLine("PASS BZ MP monitor loopback with two guests, live rule change, rejected replay, native pickup and reload");
         }
         finally
         {
             foreach(var n in nodes) n.Stop();
+            VortexPolicy.Bind(null);
             Server.Instance=null;
             Server.DEBUG=debug;
             settings.SetValue(null,before);

@@ -13,7 +13,7 @@ internal static class Workshop
     internal const TechType Pistol=(TechType)28506, Sorter=(TechType)28507, Target=(TechType)28508,
         StandingSorter=(TechType)28509, StandingTarget=(TechType)28510, Unloader=(TechType)28511;
     internal static readonly Module[] Entries={
-        new(Pistol,"TechPistol","Tech Pistol","A rechargeable laser, explosive cannon and resizing tool for creatures. Press H to change modes.",
+        new(Pistol,"TechPistol","Tech Pistol","A rechargeable laser, explosive cannon and resizing tool for creatures. Use Alternate Tool to change modes.",
             TechType.PropulsionCannon,TechType.PropulsionCannon,EquipmentType.Hand,false,
             new Ingredient(TechType.TitaniumIngot,1),new Ingredient(TechType.Lubricant,1),
             new Ingredient(TechType.AdvancedWiringKit,1),new Ingredient(TechType.EnameledGlass,1)),
@@ -64,6 +64,9 @@ internal static class Workshop
             if(!list.Contains(item.Id)) list.Insert(position+1,item.Id);
             position=list.IndexOf(item.Id);
         }
+#if COOP
+        MonitorItems.Install(list,position+1);
+#endif
     }
 
     [HarmonyPostfix,HarmonyPriority(Priority.Last),HarmonyPatch(typeof(CraftData),nameof(CraftData.GetBuilderGroupTech))]

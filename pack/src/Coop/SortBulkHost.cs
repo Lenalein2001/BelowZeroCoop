@@ -90,9 +90,26 @@ internal static class SortBulkHost
     private sealed class Timer { internal long Next; }
     private static readonly ConditionalWeakTable<Server, Timer> Timers = new();
 
-    // StorageProcessor and Player.UpdatedProcessor both run on the native
-    // server's receive loop. Do not iterate or change server state from Unity's
-    // Update or from a new background timer racing ordinary storage requests.
+    // BZ MP stops sending player updates when piloting or playing a cinematic.
+    // A reply to the host's own ping runs on the same receive loop as storage
+    // requests. Share the existing timer to avoid a second move per interval.
+    [HarmonyPostfix, HarmonyPatch(typeof(ServerListener), nameof(ServerListener.OnNetworkLatencyUpdate))]
+    private static void Heartbeat(LiteNetLib.NetPeer __0)
+    {
+        if (Transport.IsHost && HostHeartbeat(Server.Instance, __0) is { } profile)
+            Poll(profile, true);
+    }
+
+    internal static AuthorizationProfile HostHeartbeat(Server host, LiteNetLib.NetPeer peer)
+    {
+        if (host == null || peer == null || peer.ConnectionState != LiteNetLib.ConnectionState.Connected ||
+            !ReferenceEquals(host.GetNetworkServer(), peer.NetManager) ||
+            !host.Players.TryGetValue(peer.ToString(), out var profile) || profile?.IsHost != true ||
+            !profile.IsAuthorized || !profile.IsFullConnected || !ReferenceEquals(profile.NetPeer, peer)) return null;
+        return profile;
+    }
+
+    // Never iterate the server's mutable storages from Unity Update.
     [HarmonyPostfix, HarmonyPatch(typeof(PlayerUpdate), nameof(PlayerUpdate.OnExecute))]
     private static void Poll(AuthorizationProfile profile, bool __result)
     {

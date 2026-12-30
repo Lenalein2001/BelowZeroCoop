@@ -21,13 +21,14 @@ internal static class LockerEditor
     private static GraphicRaycaster caster;
     private static RectTransform sheet,choices,selected,colors,source;
     private static TextMeshProUGUI message;
-    private static Button saveButton;
+    private static Button launch,saveButton,groupButton,itemButton;
     private static Rules displayed;
     private static LockerProfile draft;
     private static string original,query="",pending;
     private static float deadline;
     private static bool groups=true,editable,showAll;
     private static int page,color;
+    private static int iconRevision;
     private static readonly List<KeyValuePair<int,string>> itemNames=new();
     private static readonly string[] Fields={"Label","Icon","Details","Buttons","Locker"};
     private static readonly string[] Palette={"F4FAFF","A2D8F3","50EEFF","40EACA","B9F174","FFD660",
@@ -61,6 +62,7 @@ internal static class LockerEditor
     {
         if(root) { root.SetActive(false); Object.Destroy(root); }
         root=null;
+        launch=null;
         sheet=null;
         caster=null;
         current=null;
@@ -71,6 +73,7 @@ internal static class LockerEditor
 
     private static void Hide()
     {
+        if(launch) launch.gameObject.SetActive(true);
         if(sheet) { sheet.gameObject.SetActive(false); Object.Destroy(sheet.gameObject); }
         sheet=null;
         draft=null;
@@ -129,7 +132,10 @@ internal static class LockerEditor
             Hide();
             Notices.Enqueue("Host settings changed. Reopen locker settings.");
         }
-        if(Visible && !draft.Target && displayed!=Runtime.Current)
+        bool refreshIcons=iconRevision!=WorkshopIcons.Revision;
+        iconRevision=WorkshopIcons.Revision;
+        if(refreshIcons && Visible && colors)Preview(colors);
+        if(Visible && !draft.Target && (displayed!=Runtime.Current || refreshIcons))
         {
             displayed=Runtime.Current;
             Clear(source);
@@ -158,7 +164,7 @@ internal static class LockerEditor
         scaler.referenceResolution=new Vector2(1280,800);
         scaler.screenMatchMode=CanvasScaler.ScreenMatchMode.Expand;
         caster=root.GetComponent<GraphicRaycaster>();
-        var launch=ButtonAt(root.transform,"Locker settings   F4",-132,67,264,46,Show,Bright);
+        launch=ButtonAt(root.transform,"Locker settings    F4",-132,-94,264,46,Show,RGB("61E4F6"),true,RGB("062738"));
         var r=(RectTransform)launch.transform;
         r.anchorMin=r.anchorMax=new Vector2(.5f,0);
     }
@@ -167,7 +173,7 @@ internal static class LockerEditor
         Color? fill=null,bool active=true,Color? ink=null)
     {
         var rect=Box(parent,title,x,y,w,h);
-        var image=Paint(rect,fill??Surface,true);
+        var image=Tile(rect,fill??Surface,true);
         var b=rect.gameObject.AddComponent<Button>();
         b.targetGraphic=image;
         var states=b.colors;
@@ -185,7 +191,7 @@ internal static class LockerEditor
     {
         var rect=Box(parent,"Input",x,y,w,42);
         rect.gameObject.SetActive(false);
-        var image=Paint(rect,RGB("0B263E"),true);
+        var image=Tile(rect,RGB("071F34"),true);
         var viewport=Box(rect,"Viewport",10,2,w-20,38);
         viewport.gameObject.AddComponent<RectMask2D>();
         var text=Label(viewport,"",0,0,w-20,38,21,White);
@@ -223,6 +229,7 @@ internal static class LockerEditor
     private static void Build()
     {
         if(sheet) { sheet.gameObject.SetActive(false); Object.Destroy(sheet.gameObject); }
+        launch.gameObject.SetActive(false);
         sheet=Box(root.transform,"Locker settings",0,0,0,0);
         sheet.anchorMax=Vector2.one;
         sheet.anchorMin=Vector2.zero;
@@ -231,19 +238,22 @@ internal static class LockerEditor
         var body=Box(sheet,"Panel",-506,-345,1012,690);
         body.anchorMin=body.anchorMax=new Vector2(.5f,.5f);
         Paint(body,RGB("0C2F4A"),true);
-        Paint(Box(body,"Header",0,0,1012,66),RGB("125573"));
-        Label(body,Workshop.Lookup(draft.Recipe).Title,28,5,630,56,31,White);
+        Paint(Box(body,"Header",0,0,1012,66),RGB("0E4962"));
+        Tile(Box(body,"Marker",18,16,6,34),RGB("65EFFB"));
+        Label(body,Workshop.Lookup(draft.Recipe).Title,39,5,615,56,31,White);
         Label(body,draft.Columns+" × "+draft.Rows,675,5,164,56,25,Ice,TextAlignmentOptions.MidlineRight);
         ButtonAt(body,"Close",869,11,119,44,Hide);
         Paint(Box(body,"Divider",418,86,2,507),RGB("246183"));
         Label(body,"Name",28,78,352,32,20,Ice);
         saveButton=null;
         Field(body,draft.Name,28,113,362,LockerProfile.NameLimit,v=>{draft.Name=v;if(colors) Preview(colors);},editable);
-        ButtonAt(body,draft.Enabled ? "Sorting on" : "Paused",28,170,174,42,()=>{ draft.Enabled=!draft.Enabled; Build(); },
+        ButtonAt(body,!draft.Enabled ? "Paused" : draft.Recipe==Workshop.Unloader ? "Unloading on" : draft.Target ? "Receiving on" : "Sorting on",28,170,174,42,()=>{ draft.Enabled=!draft.Enabled; Build(); },
             draft.Enabled ? Bright : Surface,editable);
         ButtonAt(body,draft.Private ? "Private" : "Shared",214,170,176,42,()=>{ draft.Private=!draft.Private; Build(); },
             draft.Private ? Bright : Surface,editable);
-        Label(body,draft.Private ? "Automatic transfers are paused." : "Only matching items move automatically.",28,216,362,30,17,Ice);
+        Label(body,draft.Private || !draft.Enabled ? "Automatic transfers are paused." :
+            draft.Recipe==Workshop.Unloader ? "Accepts cargo from the vehicles you choose." :
+            draft.Target ? "Accepts items that match any filter." : "Close the locker to send matching items.",28,216,362,30,17,Ice);
         Label(body,"Colors",28,256,180,35,23,White);
         ButtonAt(body,"Reset colors",241,254,149,36,()=>{
             Array.Copy(LockerProfile.New(draft.Recipe).Colors,draft.Colors,5);
@@ -300,26 +310,37 @@ internal static class LockerEditor
         foreach(Transform c in parent) { c.gameObject.SetActive(false); Object.Destroy(c.gameObject); }
     }
 
+    // Display the actual finish for legacy profiles as well. Merely opening
+    // settings must never rewrite the saved swatch or increment its revision.
+    internal static string Swatch(LockerProfile profile,int index) =>
+        index==4 ? LockerDisplay.DoorColor(profile) : profile.Colors[index];
+
     private static void Colors(Transform body)
     {
         if(colors) { colors.gameObject.SetActive(false); Object.Destroy(colors.gameObject); }
         colors=Box(body,"Color options",28,302,362,292);
+        Image sample=null;
         for(int i=0;i<5;i++)
         {
             int k=i;
             var button=ButtonAt(colors,Fields[i],0,46*i,144,40,()=>{color=k; Colors(body);},color==i?Bright:Surface);
-            Paint(Box(button.transform,"Swatch",8,12,16,16),LockerProfile.GoodColor(draft.Colors[i])?RGB(draft.Colors[i]):Color.gray);
+            string value=Swatch(draft,i);
+            var chip=Paint(Box(button.transform,"Swatch",8,12,16,16),LockerProfile.GoodColor(value)?RGB(value):Color.gray);
+            if(color==i) sample=chip;
         }
         Label(colors,Fields[color]+" color",166,0,190,35,19,White);
         for(int i=0;i<Palette.Length;i++)
         {
             string code=Palette[i];
-            ButtonAt(colors,code==draft.Colors[color]?"X":"",166+i%4*49,42+i/4*48,42,41,
-                ()=>{draft.Colors[color]=code; Colors(body);},RGB(code),editable,RGB("0C263C"));
+            var swatch=ButtonAt(colors,"",166+i%4*49,42+i/4*48,42,41,
+                ()=>{draft.Colors[color]=code; Colors(body);},RGB(code),editable);
+            if(code==Swatch(draft,color))Tile(Box(swatch.transform,"Chosen",14,14,14,14),Contrast(RGB(code)));
         }
         Label(colors,"#",166,188,23,42,21,Ice);
-        Field(colors,draft.Colors[color],190,188,169,6,v=>{
+        Field(colors,Swatch(draft,color),190,188,169,6,v=>{
             draft.Colors[color]=v.ToUpperInvariant();
+            var value=Swatch(draft,color);
+            if(sample) sample.color=LockerProfile.GoodColor(value)?RGB(value):Color.gray;
             Preview(colors);
         },editable);
         Preview(colors);
@@ -341,12 +362,17 @@ internal static class LockerEditor
             saveButton.targetGraphic.color=Accent;
             saveButton.GetComponentInChildren<TextMeshProUGUI>().color=Contrast(Accent);
         }
-        Paint(Box(preview,"Body",0,0,11,45),RGB(draft.Colors[4]));
+        Paint(Box(preview,"Body",0,0,11,45),RGB(LockerDisplay.DoorColor(draft)));
         Paint(Box(preview,"Light",15,0,5,45),RGB(draft.Colors[3]));
-        if(WorkshopIcons.TryGet(Workshop.Lookup(draft.Recipe).Name,out var sprite))
-            Paint(Box(preview,"Role",23,2,41,41),RGB(draft.Colors[1])).sprite=sprite;
-        Label(preview,draft.Name,69,0,196,45,20,RGB(draft.Colors[0]));
-        Label(preview,current.container.count+" items",268,0,87,45,17,RGB(draft.Colors[2]));
+        var sprite=LockerTrim.Symbol(draft.Recipe);
+        if(sprite)
+        {
+            var role=Paint(Box(preview,"Role",25,4,37,37),RGB(draft.Colors[1]));
+            role.preserveAspect=true;
+            role.sprite=sprite;
+        }
+        Label(preview,draft.Name,69,0,196,45,20,Readable(draft.Colors[0]));
+        Label(preview,current.container.count+(current.container.count==1?" item":" items"),268,0,87,45,17,Readable(draft.Colors[2]));
     }
 
     private static void Intake()
@@ -358,21 +384,35 @@ internal static class LockerEditor
             for(int i=1;i<=3;i++)
             {
                 int k=i;
-                ButtonAt(source,(draft.Sources==k?"Selected   /   ":"")+SourceName(i),0,56+57*(i-1),529,48,
-                    ()=>{draft.Sources=k; Build();},draft.Sources==i ? Bright : Surface,editable);
+                bool chosen=draft.Sources==k;
+                var option=ButtonAt(source,SourceName(i),0,56+57*(i-1),529,48,
+                    ()=>{draft.Sources=k; Build();},chosen ? Bright : Surface,editable);
+                Tile(Box(option.transform,"Choice",18,14,20,20),Ice);
+                Tile(Box(option.transform,"Ring",21,17,14,14),Surface);
+                if(chosen)Tile(Box(option.transform,"Selected",23,19,10,10),White);
             }
-            Label(source,"Only crafting materials leave docked vehicles.",0,242,533,42,20,Ice);
-            Label(source,"Seatruck storage needs an attached trailer at the dock.",0,278,533,42,19,Ice);
+            Label(source,"Only crafting materials move. Gear stays on board.",0,242,533,42,20,Ice);
+            Label(source,"Use a Seatruck Dock to keep storage modules attached.",0,278,533,42,19,Ice);
             if(Runtime.Current?[Key.Unload]!=1) Label(source,"Vehicle unloading is off.",0,315,500,40,20,White);
             else if(Runtime.Current?[Key.RouteCargo]==0) Label(source,"Cargo stays in this unloader.",0,315,500,40,20,White);
         }
-        else if(WorkshopIcons.TryGet(Workshop.Lookup(draft.Recipe).Name,out var sprite))
-            Paint(Box(source,"Intake",145,54,236,236),Color.white).sprite=sprite;
+        else
+        {
+            var sprite=LockerTrim.Symbol(draft.Recipe);
+            if(sprite)
+            {
+                var image=Paint(Box(source,"Intake",145,54,236,236),Color.white);
+                image.preserveAspect=true;
+                image.sprite=sprite;
+            }
+        }
+        Paint(Box(source,"Rule divider",0,367,526,2),RGB("246183"));
         Label(source,"Sort range",0,377,200,40,20,Ice);
         Label(source,Runtime.Current[Key.SortRange]+" m",300,377,225,40,24,White,TextAlignmentOptions.MidlineRight);
-        Label(source,"Time between passes",0,418,290,40,20,Ice);
+        Label(source,"Move one item every",0,418,290,40,20,Ice);
         Label(source,Runtime.Current[Key.SortDelay]+" s",300,418,225,40,24,White,TextAlignmentOptions.MidlineRight);
-        Label(source,"Items without a match stay here.",0,466,531,36,20,Ice);
+        Label(source,dock && Runtime.Current[Key.RouteCargo]==0 ? "Open this locker to collect your cargo." :
+            "Items without a matching locker stay here.",0,466,531,36,20,Ice);
     }
 
     private static void Filters()
@@ -383,8 +423,8 @@ internal static class LockerEditor
                 itemNames.Add(new KeyValuePair<int,string>((int)type,FilterName((int)type)));
         itemNames.Sort((a,b)=>StringComparer.CurrentCultureIgnoreCase.Compare(a.Value,b.Value));
         selected=Box(source,"Selected",0,0,540,149);
-        ButtonAt(source,"Groups",0,159,108,42,()=>{ groups=true; page=0; Results(); });
-        ButtonAt(source,"Items",114,159,94,42,()=>{ groups=false; page=0; Results(); });
+        groupButton=ButtonAt(source,"Groups",0,159,108,42,()=>{ groups=true; page=0; Results(); });
+        itemButton=ButtonAt(source,"Items",114,159,94,42,()=>{ groups=false; page=0; Results(); });
         Label(source,"Search",223,159,67,42,18,Ice);
         Field(source,query,294,159,241,34,v=>{query=v;page=0;Results();},true);
         choices=Box(source,"Choices",0,211,540,300);
@@ -393,9 +433,11 @@ internal static class LockerEditor
 
     private static void Results()
     {
+        groupButton.targetGraphic.color=groups?Bright:Surface;
+        itemButton.targetGraphic.color=groups?Surface:Bright;
         Clear(selected);
         Clear(choices);
-        Label(selected,"Filters   "+draft.Filters.Count+" / "+LockerProfile.Limit,0,0,252,31,23,White);
+        Label(selected,"Filters     "+draft.Filters.Count+" / "+LockerProfile.Limit,0,0,252,31,23,White);
         Label(selected,draft.Filters.Count==0 ? "Nothing will move here." : editable ? "Select a filter to remove it." : "",248,0,286,31,17,Ice,TextAlignmentOptions.MidlineRight);
         for(int i=0;i<draft.Filters.Count;i++)
         {
@@ -416,7 +458,7 @@ internal static class LockerEditor
             ButtonAt(choices,pair.Value,i%2*270,i/2*40,264,35,()=>{ draft.Filters.Add(k); Results(); },
                 exists?Bright:Surface,editable && !exists && draft.Filters.Count<LockerProfile.Limit);
         }
-        if(results.Count==0) Label(choices,"No matches",0,35,528,45,22,Ice,TextAlignmentOptions.Center);
+        if(results.Count==0) Label(choices,groups?"No groups match. Try Items.":"No items match. Try Groups.",0,35,528,45,22,Ice,TextAlignmentOptions.Center);
         ButtonAt(choices,"Previous",0,251,116,39,()=>{page--;Results();},Surface,page>0);
         Label(choices,(groups?"Groups":"Items")+"   "+(page+1)+" / "+pages,125,251,274,39,19,Ice,TextAlignmentOptions.Center);
         ButtonAt(choices,"Next",418,251,116,39,()=>{page++;Results();},Surface,page+1<pages);

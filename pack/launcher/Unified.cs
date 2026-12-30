@@ -20,7 +20,16 @@ internal static class Unified
     internal static FileStream Forward;
     internal static string[] ForwardArgs;
     internal static string CacheWarning, UpdateNotice, StartupStatus;
+    internal static DateTime LastCheck;
     internal static EventWaitHandle PlayRequest, ResumeRequest;
+    internal static EventWaitHandle HostRequest, FriendsRequest;
+    internal static string ShortcutMenu;
+
+    internal static string MenuArgument(string[] args)
+    {
+        if(args.Length!=1)return null;
+        return args[0]=="--play"?"multiplayer":args[0]=="--friends"?"friends":args[0]=="--host"?"host":null;
+    }
     static byte[] Resource(string name)
     {
         using(var stream=typeof(Unified).Assembly.GetManifestResourceStream(name))
@@ -49,10 +58,17 @@ internal static class Unified
     }
 
     internal static string[] Status() { return (string[])Call("SharedStatus"); }
+    internal static string[] HostSettings() {return (string[])Call("ReadHostSettings");}
+    internal static string SettingsAccess() {return (string)Call("SettingsAccess");}
+    internal static string SettingsRevision() {return (string)Call("SettingsRevision");}
+    internal static string[] SaveSettings(string stamp,string[] changes) {return (string[])Call("SaveHostSettings",stamp,changes);}
+    internal static string[] ScanVortex() { return (string[])Call("VortexStatus",Game); }
+    internal static bool ShareVortex(Func<string,string,string,bool> confirm) { return (bool)Call("ShareVortex",Game,confirm); }
     internal static bool PreviousLauncher(string path) {return (bool)Call("PreviousLauncher",path);}
     internal static FileStream Next(bool check)
     {
         if(String.IsNullOrEmpty(typeof(Unified).Assembly.Location))return null;
+        if(!check)Call("RestoreReceipt",typeof(Unified).Assembly.Location);
         return (FileStream)Call("NextLauncher",typeof(Unified).Assembly.GetName().Version,check);
     }
 
@@ -65,6 +81,7 @@ internal static class Unified
     internal static void CheckStartup(Action<string> progress,bool retry)
     {
         StartupStatus=QueryRelease(progress,retry);
+        if(StartupStatus!="local") LastCheck=DateTime.Now;
         if(StartupStatus=="staged")
         {
             progress("Starting the updated launcher…");
@@ -79,9 +96,9 @@ internal static class Unified
         {
             case "current": return "Your launcher is up to date.";
             case "ahead": return "Your launcher is newer than the public release.";
-            case "invalid": return "Couldn't verify the update. You're still on "+Release+". Choose Check setup to try again.";
-            case "tried": return "The last update didn't finish. Choose Check setup to retry or play with "+Release+".";
-            case "unavailable": return "Couldn't check for updates. You can play with "+Release+" or choose Check setup to try again.";
+            case "invalid": return "Couldn't verify the update. You're still on "+Release+". Try again in Setup.";
+            case "tried": return "The last update didn't finish. Retry in Setup or play with "+Release+".";
+            case "unavailable": return "Couldn't check for updates. You can play with "+Release+" or retry in Setup.";
             default: return null;
         }
     }
@@ -98,12 +115,17 @@ internal static class Unified
                 switches+=" \""+path+"\"";
             }
             var start=new ProcessStartInfo(next.Name,switches){UseShellExecute=false,
+                RedirectStandardOutput=!interactive,RedirectStandardError=!interactive,
                 WorkingDirectory=Path.GetDirectoryName(next.Name),CreateNoWindow=!interactive};
             using(var child=Process.Start(start))
             {
                 if(child==null)throw new IOException("Couldn't start the updated launcher.");
                 if(interactive)return 0;
+                var output=child.StandardOutput.ReadToEndAsync();
+                var errors=child.StandardError.ReadToEndAsync();
                 child.WaitForExit();
+                Console.Write(output.GetAwaiter().GetResult());
+                Console.Error.Write(errors.GetAwaiter().GetResult());
                 return child.ExitCode;
             }
         }
@@ -111,6 +133,7 @@ internal static class Unified
     internal static string TakeRejoin() { return (string)Call("TakeRejoin"); }
     internal static bool AcknowledgeRejoin() { return (bool)Call("AcknowledgeRejoin"); }
     internal static void ArmRejoin(string plan) { Call("ArmRejoin",plan); }
+    internal static void ChooseStartMenu(string menu) { Call("ChooseStartMenu",menu); }
     internal static readonly string Release=typeof(Unified).Assembly.GetName().Version.ToString(3);
     internal static string CachedLauncher {get{return Path.Combine(Directory.GetParent(Storage).FullName,"Shared",Release,"BelowZeroCoop.exe");}}
 
@@ -179,12 +202,15 @@ internal static class Unified
         // Elevated path intentionally never loads the mod helper or starts Steam.
         if(args.Length==3 && args[0]=="--apply")return NetworkSetup.Command(args);
         if(args.Length==1 && args[0]=="--network-check")return NetworkSetup.Command(new[]{"--check"});
-        ShortcutStart=args.Length==1 && args[0]=="--play";
+        ShortcutMenu=MenuArgument(args);
+        ShortcutStart=ShortcutMenu!=null;
         ResumeStart=args.Length==1 && args[0]=="--resume";
         bool interactive=args.Length==0 || ShortcutStart || ResumeStart;
         if(!interactive && (args.Length>2 || (args[0]!="--prepare" && args[0]!="--check" && args[0]!="--update")))return 2;
         using(var mutex=new Mutex(false,@"Local\BelowZeroCoopLauncher-09"))
         using(PlayRequest=new EventWaitHandle(false,EventResetMode.AutoReset,@"Local\BelowZeroCoop-Update1-Play"))
+        using(HostRequest=new EventWaitHandle(false,EventResetMode.AutoReset,@"Local\BelowZeroCoop-Update1-Host"))
+        using(FriendsRequest=new EventWaitHandle(false,EventResetMode.AutoReset,@"Local\BelowZeroCoop-Update1-Friends"))
         using(ResumeRequest=new EventWaitHandle(false,EventResetMode.AutoReset,@"Local\BelowZeroCoop-Update1-Resume"))
         {
             try
@@ -192,7 +218,11 @@ internal static class Unified
                 if(!mutex.WaitOne(0))
                 {
                     if(ResumeStart) {ResumeRequest.Set();return 0;}
-                    if(ShortcutStart) {PlayRequest.Set();return 0;}
+                    if(ShortcutStart)
+                    {
+                        (ShortcutMenu=="host"?HostRequest:ShortcutMenu=="friends"?FriendsRequest:PlayRequest).Set();
+                        return 0;
+                    }
                     return 3;
                 }
             }
@@ -240,7 +270,7 @@ internal static class Unified
     }
 }
 
-internal sealed class CoopWindow : Form
+internal sealed partial class CoopWindow : Form
 {
     readonly Label state=new Label(), detail=new Label(), profile=new Label(), network=new Label();
     readonly Button play=new Button(), repair=new Button(), share=new Button(), local=new Button(), review=new Button();
@@ -249,6 +279,7 @@ internal sealed class CoopWindow : Form
     bool busy, ready, selected, sharing, pending, wasRunning, starting, queued, preparing, checkResume, acknowledged, setupPlay;
     string plan;
     bool waitingForCheck;
+    string queuedMenu;
     DateTime startDeadline;
     int net=-1;
     string folder;
@@ -268,38 +299,10 @@ internal sealed class CoopWindow : Form
     public CoopWindow()
     {
         Text="Below Zero Co-op";
-        Font=new Font("Segoe UI",10F);
+        Font=new Font("Segoe UI",11F);
         AutoScaleDimensions=new SizeF(96,96);
         AutoScaleMode=AutoScaleMode.Dpi;
-        ClientSize=new Size(572,420);
-        BackColor=Color.FromArgb(246,250,252);
-        ForeColor=Color.FromArgb(35,62,81);
-        StartPosition=FormStartPosition.CenterScreen;
-        FormBorderStyle=FormBorderStyle.FixedDialog;
-        MaximizeBox=false;
-        var title=new Label();
-        Add(title,"Below Zero Co-op",24,16,318,44);
-        Emphasis(title,20);
-        var version=new Label{TextAlign=ContentAlignment.MiddleRight};
-        Add(version,"BZ MP 3.0.5    /    "+Unified.Release,348,23,198,28);
-        Add(state,"Checking your installation…",26,78,520,30);
-        Emphasis(state,13);
-        Add(detail,"",26,112,520,67);
-        Add(network,"",26,182,344,35);
-        Add(repair,"&Repair network",380,176,166,35);
-        Add(profile,"",26,230,520,28);
-        Add(share,"&Share extra mods",26,262,166,35);
-        Add(local,"Use &my mods",203,262,156,35);
-        Add(review,"Re&view download",370,262,176,35);
-        Add(files,"&Open mods folder",26,304,166,35);
-        Add(refresh,"&Check setup",203,304,156,35);
-        Add(shortcut,"Create &shortcut",370,304,176,35);
-        shortcut.AccessibleDescription="Create a desktop shortcut that checks co-op and starts the game in Steam.";
-        Add(play,"&Play Below Zero",26,356,520,42);
-        play.FlatStyle=FlatStyle.Flat;
-        play.BackColor=Color.FromArgb(0,93,123);
-        play.ForeColor=Color.White;
-        play.Font=new Font(Font,FontStyle.Bold);
+        BuildDashboard();
         AcceptButton=play;
         play.Click+=delegate
         {
@@ -311,7 +314,7 @@ internal sealed class CoopWindow : Form
                 return;
             }
             if(!ready || net!=0) { RefreshSetup(false); return; }
-            LaunchGame();
+            LaunchGame("multiplayer");
         };
         files.Click+=delegate
         {
@@ -330,8 +333,11 @@ internal sealed class CoopWindow : Form
             catch(Exception e){Error("Couldn't create the shortcut. "+e.Message);}
         };
         refresh.Click+=delegate {RefreshSetup(false,true,true);};
-        repair.Click+=delegate {if(ApproveNetwork())RefreshSetup(true);};
-        share.Click+=delegate {Change(sharing?"unshare":"share");};
+        repair.Click+=delegate
+        {
+            if(ApproveNetwork()) {queued=setupPlay && !pending;RefreshSetup(true);}
+        };
+        share.Click+=delegate {Change(sharing?"unshare":AutomaticPack?"resume":"share");};
         local.Click+=delegate
         {
             if(!pending || MessageBox.Show(this,"Discard the pending download and use your own mods?",
@@ -341,6 +347,7 @@ internal sealed class CoopWindow : Form
         Shown+=delegate
         {
             queued=Unified.ShortcutStart;
+            queuedMenu=Unified.ShortcutMenu;
             checkResume=Unified.ResumeStart;
             if(Running()) {waitingForCheck=!checkResume;ShowRunning();}
             else RefreshSetup(false,true);
@@ -348,6 +355,9 @@ internal sealed class CoopWindow : Form
         FormClosing+=delegate(object sender,FormClosingEventArgs e)
         {
             if((busy || (starting && !Running())) && e.CloseReason==CloseReason.UserClosing)e.Cancel=true;
+            if(!e.Cancel && Changed && e.CloseReason==CloseReason.UserClosing &&
+                MessageBox.Show(this,"Discard your unsaved host settings?",Text,MessageBoxButtons.OKCancel,
+                    MessageBoxIcon.Question,MessageBoxDefaultButton.Button2)!=DialogResult.OK)e.Cancel=true;
         };
         monitor.Interval=1000;
         monitor.Tick+=delegate {Poll();};
@@ -369,20 +379,23 @@ internal sealed class CoopWindow : Form
 
     bool ApproveNetwork()
     {
-        return MessageBox.Show(this,"Set up NetBird for BZ MP? Windows may ask for administrator approval. Setup won't join a network or change the firewall."+
+        string title=net==12?"Repair NetBird":"Set up NetBird";
+        return MessageBox.Show(this,title+" for BZ MP? Windows may ask for administrator approval. Setup won't join a network or change the firewall."+
             ((setupPlay || plan!=null) && !pending?" Below Zero will start when setup finishes.":""),
-            "Set up NetBird",MessageBoxButtons.OKCancel,MessageBoxIcon.Question,MessageBoxDefaultButton.Button2)==DialogResult.OK;
+            title,MessageBoxButtons.OKCancel,MessageBoxIcon.Question,MessageBoxDefaultButton.Button2)==DialogResult.OK;
     }
 
     void QueuePlay(bool value)
     {
-        if(!value && Unified.PlayRequest!=null)Unified.PlayRequest.WaitOne(0);
+        if(!value) {DiscardDuplicatePlay();queuedMenu=null;}
         queued=value;
         play.Text=queued?"&Cancel automatic start":"&Play when ready";
+        UpdatePlay(page==0);
     }
 
     void ShowRunning()
     {
+        Record("Below Zero is running.");
         if(checkResume && !acknowledged)
         {
             try {acknowledged=Unified.AcknowledgeRejoin();}
@@ -390,19 +403,25 @@ internal sealed class CoopWindow : Form
             if(!acknowledged)checkResume=false;
         }
         wasRunning=true;
+        queuedMenu=null;
         starting=false;
         queued=false;
         state.Text=checkResume?"Waiting for Below Zero to close…":"Below Zero is running";
-        detail.Text=checkResume?"Co-op will check the download before restarting.":"You can close the launcher. Mod controls return when you leave the game.";
+        detail.Text=checkResume?"Co-op will check the download before restarting.":"Hosts can change the rules while playing. Guests follow those changes automatically. You can close the launcher and keep playing.";
         play.Text=checkResume?"Waiting for the game to close":"Game running";
         Buttons(false);
     }
 
     void Poll()
     {
+        PollRole();
         if(Unified.ResumeRequest!=null && Unified.ResumeRequest.WaitOne(0)) checkResume=true;
-        bool shortcutRequest=Unified.PlayRequest!=null && Unified.PlayRequest.WaitOne(0);
-        if(busy)return;
+        bool shortcutRequest=ReadPlayRequest();
+        if(busy)
+        {
+            if(shortcutRequest && preparing && !queued && !checkResume)QueuePlay(true);
+            return;
+        }
         bool running=Running();
         if(running)
         {
@@ -412,6 +431,12 @@ internal sealed class CoopWindow : Form
         }
         if(wasRunning || checkResume)
         {
+            if(!checkResume && Changed)
+            {
+                if(page!=3){page=3;UpdatePage();}
+                editing.Text="Save your changes or reload to finish setup.";
+                return;
+            }
             acknowledged=false;
             wasRunning=false;
             starting=false;
@@ -425,7 +450,8 @@ internal sealed class CoopWindow : Form
             starting=false;
             try {Unified.ArmRejoin(null);} catch(Exception) {}
             Display();
-            detail.Text="Steam hasn't started Below Zero yet. Check Steam before trying again.";
+            detail.Text="Steam hasn't started Below Zero yet. Sign in to Steam, check your connection and try again.";
+            UpdatePlay(page==0);
         }
         else if(shortcutRequest && !starting && !pending && plan==null)
         {
@@ -434,21 +460,26 @@ internal sealed class CoopWindow : Form
         }
     }
 
-    void LaunchGame()
+    void LaunchGame(string menu=null)
     {
-        if(!ready || pending || net!=0 || starting || Running())return;
+        if(!ready || pending || VortexChanged || net!=0 || starting || Running())return;
+        if(Changed){page=3;UpdatePage();editing.Text="Save your changes or reload before playing.";return;}
         bool resume=plan!=null;
         try
         {
             // Validate the selected profile again after review. Ordinary Play
             // also invalidates a prior handoff if Steam failed to launch.
             Unified.ArmRejoin(plan);
+            if(!resume && menu!=null)Unified.ChooseStartMenu(menu);
             plan=null;
             Process.Start(new ProcessStartInfo("steam://rungameid/848450"){UseShellExecute=true});
+            Record(resume?"Asked Steam to rejoin your friend.":menu=="host"?"Opening your multiplayer worlds.":
+                menu=="friends"?"Opening Steam friends in Below Zero.":"Opening Multiplayer in Below Zero.");
             starting=true;
             startDeadline=DateTime.UtcNow.AddSeconds(60);
-            state.Text=resume?"Rejoining your Steam friend…":"Starting Below Zero in Steam…";
-            detail.Text="Steam may take a moment to start the game.";
+            state.Text=resume?"Rejoining your Steam friend…":menu=="host"?"Opening multiplayer worlds…":
+                menu=="friends"?"Finding friends in Below Zero…":"Opening Multiplayer…";
+            detail.Text="Sign in to Steam if prompted. Steam may take a moment to start Below Zero.";
             Buttons(false);
         }
         catch(Exception e)
@@ -508,6 +539,7 @@ internal sealed class CoopWindow : Form
         WriteShortcut(desktop);
         shortcut.Enabled=false;
         detail.Text="Use Play Below Zero Co-op on your desktop to check your setup and play in one step.";
+        UpdatePage();
     }
 
     internal static string WriteShortcut(string desktop)
@@ -540,15 +572,15 @@ internal sealed class CoopWindow : Form
     }
     void Buttons(bool active)
     {
-        play.Enabled=active;
-        share.Enabled=active && ready && !pending && (sharing || !standard);
+        play.Enabled=active && (!ready || !VortexChanged);
+        share.Enabled=active && ready && !pending && (sharing || AutomaticPack || (!standard && !VortexSelected));
         local.Enabled=active && ready && (selected || pending);
         review.Enabled=active && ready && pending;
-        repair.Visible=ready && net==12;
+        useMine.Enabled=active && ready && !pending && !VortexChanged && net==0;
         repair.Enabled=active;
         files.Enabled=refresh.Enabled=active && ready;
         shortcut.Enabled=active && ready && Unified.CacheWarning==null;
-        AcceptButton=pending && review.Enabled ? review : play;
+        UpdatePage();
     }
 
     bool standard;
@@ -556,22 +588,36 @@ internal sealed class CoopWindow : Form
     {
         switch(code)
         {
-            case 0: return "NetBird is ready.";
+            case 0: return "NetBird ready";
             case 10: return "NetBird needs to be set up or started.";
-            case 12: return "BZ MP needs its NetBird update.";
-            case 11: return "Close BZ MP and check the running NetBird service.";
-            case 16: return "A separate NetBird service is installed. It was left alone.";
-            case 17: return "Windows denied access. Check NetBird permissions.";
+            case 12: return "BZ MP requires NetBird 0.85.1.";
+            case 11: return "NetBird is still running.";
+            case 16: return "Windows already has another NetBird service.";
+            case 5: case 17: return "Windows denied access to NetBird.";
+            case 14: return "Windows couldn't start the NetBird service.";
             case 18: return "Check BZ MP's NetBird files.";
             case 21: return "BZ MP couldn't reach the NetBird 0.85.1 service.";
             case 22: return "The older BZ MP service is still running.";
             default: return "Check NetBird in BZ MP. Setup code "+code+".";
         }
     }
-    async void RefreshSetup(bool fix,bool startup=false,bool retry=false)
+    async void RefreshSetup(bool fix,bool startup=false,bool retry=false,bool showMods=false)
     {
         if(busy)return;
+        // A signed update can restart the window. Keep unsaved rules in
+        // this process until the host decides what to do with them.
+        if(startup && Changed && !checkResume)
+        {
+            queued=false;
+            queuedMenu=null;
+            page=3;
+            UpdatePage();
+            editing.Text="Save your changes or reload before checking for updates.";
+            return;
+        }
         busy=true;
+        page=0;
+        Record(fix?"Checking the NetBird repair.":startup?"Checking for updates and preparing co-op.":"Checking co-op files.");
         ready=false;
         starting=false;
         Buttons(false);
@@ -579,6 +625,7 @@ internal sealed class CoopWindow : Form
         checkResume=false;
         preparing=!attempt && !fix && plan==null;
         files.Text="&Open mods folder";
+        UpdatePage();
         if(preparing) {QueuePlay(queued);play.Enabled=true;}
         else play.Text=attempt?"Checking the download…":"Checking setup…";
         state.Text=fix?"Setting up NetBird…":"Preparing co-op…";
@@ -586,7 +633,11 @@ internal sealed class CoopWindow : Form
         network.Text=profile.Text="";
         try
         {
-            Action<string> progress=message=>BeginInvoke((Action)(()=>{if(busy)detail.Text=message;}));
+            Action<string> progress=message=>BeginInvoke((Action)(()=>{
+                if(!busy)return;
+                detail.Text=message;
+                RecordSetup(message);
+            }));
             await Task.Run(delegate
             {
                 Unified.Forward=Unified.Next(false);
@@ -599,64 +650,109 @@ internal sealed class CoopWindow : Form
                     catch(Exception) {plan=null;}
                 }
                 Unified.Prepare(folder,false,progress);
+                ReadProfiles();
                 net=NetworkSetup.Command(new[]{fix?"--repair":"--check"});
                 if(net==1223)net=NetworkSetup.Command(new[]{"--check"});
             });
+            // A second --play can land between the last timer tick and the
+            // completion callback. Carry it across a launcher update too.
+            if(preparing && !checkResume && ReadPlayRequest())
+                queued=true;
             if(Unified.Forward!=null)
             {
-                Unified.ForwardArgs=attempt?new[]{"--resume"}:queued?new[]{"--play"}:new string[0];
+                Unified.ForwardArgs=attempt?new[]{"--resume"}:queued?new[]{queuedMenu=="host"?"--host":queuedMenu=="friends"?"--friends":"--play"}:new string[0];
                 monitor.Stop();
                 BeginInvoke((Action)Close);
                 return;
             }
             ready=true;
+            if(!Changed)stamp=null;
+            if(startup && Unified.StartupStatus!=null)Record(Unified.StartupNotice()??"Finished the update check.");
             preparing=false;
-            setupPlay=queued && net==10 && !pending && plan==null;
+            setupPlay=queued && (net==10 || net==12) && plan==null;
+            if(showMods)page=1;
             Display();
             if(plan!=null && !Unified.ReviewFailed && net==0 && !Running())
             {
                 if(pending) BeginInvoke((Action)(()=>Change("review")));
                 else LaunchGame();
             }
-            else if(!attempt && queued && !pending && net==0 && !Running()) LaunchGame();
+            else if(!attempt && queued && !pending && !VortexChanged && net==0 && !Running())
+            {
+                if(queuedMenu=="host" && RestoreBeforeHosting && !Changed)BeginInvoke((Action)(()=>Change("restoreHost",true)));
+                else LaunchGame(queuedMenu??"multiplayer");
+            }
             else if(attempt && plan==null && !pending && net==0)
+            {
                 detail.Text="The rejoin request is no longer available. Choose Join Game in Steam.";
+                UpdatePlay(page==0);
+            }
         }
         catch(Exception ex)
         {
             ready=false;
             plan=null;
             state.Text="Couldn't prepare co-op";
+            Record("Setup failed. Open Play for details.");
             detail.Text=ex.Message;
             play.Text="&Try again";
             Buttons(true);
-            if(ex.Message.Length>165)Error(ex.Message);
+            if(ex.Message.Length>220)Error(ex.Message);
             files.Text="Choose game &folder";
             files.Enabled=true;
+            UpdatePage();
             if(folder==null && ex.Message.StartsWith("Choose your SubnauticaZero folder"))ChooseFolder();
         }
-        finally {DiscardDuplicatePlay();busy=false;preparing=false;queued=false;}
+        finally {DiscardDuplicatePlay();busy=false;preparing=false;queued=false;if(!setupPlay)queuedMenu=null;if(page==3)ToolPage();}
+    }
+    bool ReadPlayRequest()
+    {
+        bool host=Unified.HostRequest!=null && Unified.HostRequest.WaitOne(0);
+        bool friendsMenu=Unified.FriendsRequest!=null && Unified.FriendsRequest.WaitOne(0);
+        bool plain=Unified.PlayRequest!=null && Unified.PlayRequest.WaitOne(0);
+        if(!host && !friendsMenu && !plain)return false;
+        if(!queued || host || friendsMenu)queuedMenu=friendsMenu?"friends":host?"host":"multiplayer";
+        return true;
     }
     static void DiscardDuplicatePlay()
     {
+        if(Unified.HostRequest!=null)Unified.HostRequest.WaitOne(0);
+        if(Unified.FriendsRequest!=null)Unified.FriendsRequest.WaitOne(0);
         if(Unified.PlayRequest!=null) Unified.PlayRequest.WaitOne(0);
     }
     void Display()
     {
-        var status=Unified.Status();
+        var status=profiles??Unified.Status();
         selected=status[1]=="selected";
         sharing=status[2]=="shared";
         pending=status[3]=="pending";
+        if(VortexChanged)page=1;
+        if(pending) {setupPlay=false;page=1;}
         standard=status[0]==Unified.Standard;
         state.Text=pending?"Your host's mods are ready to review":net==0?"Ready for Steam":"Check your network";
         detail.Text=pending?"Review the new files before you join again. Only run mods from someone you trust.":
-            net==0?"To host, click Play Below Zero and open a multiplayer world. To join, right-click your friend in Steam and choose Join Game.":
+            net==0?"":
             "Finish setting up NetBird before you play. If you already use another NetBird connection, leave it in place and check BZ MP.";
         if(net==22)
         {
             state.Text="Finish updating NetBird";
-            detail.Text="When no one is using the VPN, stop Netbird in Windows Services. Click Check again, then Repair network. Your current connection was left alone.";
+            detail.Text="When everyone has finished using the VPN, stop NetBird in Windows Services. Choose Check again, then Repair network.";
         }
+        else if(net==12)
+        {
+            state.Text="Update NetBird for co-op";
+            detail.Text="Choose Repair network to update NetBird for BZ MP. Windows may ask for administrator approval.";
+        }
+        else if(net==11)
+            detail.Text="Close BZ MP and wait for the NetBird service to stop. When everyone finishes using the VPN, choose Check again.";
+        else if(net==16)
+            detail.Text="Your existing NetBird service is still in place. Check its configuration with whoever manages it before using BZ MP.";
+        else if(net==17 || net==5)
+            detail.Text="Ask a Windows administrator to check access to the NetBird service. Choose Check again once you have access.";
+        else if(net==18)
+            detail.Text="Close BZ MP. Open Setup and choose Check for updates to verify the multiplayer files.";
+        else if(net==21 || net==14)
+            detail.Text="Check that the NetBird service is running in Windows Services. Once it starts, choose Check again.";
         else if(pending && Unified.ReviewFailed)
         {
             state.Text="Couldn't verify the download";
@@ -670,27 +766,34 @@ internal sealed class CoopWindow : Form
         else if(net==10 && !pending)
         {
             state.Text="Finish setting up BZ MP";
-            detail.Text="Select Set up NetBird and approve the Windows prompt. BZ MP will connect when you start the game.";
+            detail.Text="Select Set up NetBird and approve the Windows prompt.";
         }
         network.Text=NetworkMessage(net);
         if(net==0 && Unified.StartupStatus=="current")network.Text+="  ·  Launcher up to date";
-        profile.Text=(standard?"Standard pack":selected?"Host's mods":"Your mods")+
-            (sharing?"   /   Sharing this set":"")+"    ·    "+status[0].Substring(0,8);
-        share.Text=sharing?"&Stop sharing":"&Share extra mods";
+        profile.Text=(standard?"Standard pack":VortexSelected?"Vortex mods":selected?"Host's mods":"Your mods")+
+            (sharing?"    ·    Sharing with guests":"");
+        share.Text=sharing?"&Stop sharing":AutomaticPack?"&Resume sharing":"&Share extra mods";
         play.Text=net==10?(setupPlay && !pending?"&Set up NetBird and play":"&Set up NetBird"):
-            net!=0?"&Check again":pending?"Review the download first":plan!=null?"&Rejoin in Steam":"&Play Below Zero";
+            net!=0?"&Check again":pending?"Review the download first":plan!=null?"&Rejoin in Steam":
+            "&Play multiplayer";
+        if(VortexChanged && !pending)
+        {
+            state.Text="Check your Vortex mods";
+            detail.Text="Check the changes before sharing with friends, or switch back to your own pack.";
+        }
         Buttons(!Running());
+        RecordStatus();
         if(pending && net==0)play.Enabled=false;
     }
 
     bool Confirm(string kind,string digest,string files)
     {
         if(InvokeRequired)return (bool)Invoke(new Func<string,string,string,bool>(Confirm),kind,digest,files);
-        bool host=kind=="share";
+        bool host=kind=="share" || kind=="vortex";
         using(var dialog=new Form{Text=host?"Share these mods?":"Trust these mods?",Font=Font,StartPosition=FormStartPosition.CenterParent,
             MinimizeBox=false,MaximizeBox=false,FormBorderStyle=FormBorderStyle.FixedDialog,ClientSize=new Size(560,386)})
         {
-            var prompt=new Label{Text=host?"Anyone who can reach your BZ MP server can download these files. Check for private data and only share files you have permission to distribute.":
+            var prompt=new Label{Text=host?"Anyone who can reach your server can request the mod profile. Original locker and monitor icons go only to joined players. Share only files you have permission to send.":
                 "These plugins run code on your PC. Check the SHA-256 with a host you trust before enabling them."};
             prompt.SetBounds(18,16,520,66);
             var list=new TextBox{ReadOnly=true,Multiline=true,ScrollBars=ScrollBars.Vertical,Text="SHA-256\r\n"+digest+"\r\n\r\n"+files};
@@ -704,7 +807,7 @@ internal sealed class CoopWindow : Form
             return dialog.ShowDialog(this)==DialogResult.OK;
         }
     }
-    async void Change(string action)
+    async void Change(string action,bool openHost=false)
     {
         if(busy)return;
         busy=true;
@@ -712,12 +815,34 @@ internal sealed class CoopWindow : Form
         if(action!="review")plan=null;
         try
         {
-            await Task.Run(()=>Unified.Manage(action,Confirm));
+            bool sharedVortex=false;
+            await Task.Run(delegate {
+                if(action=="vortex")sharedVortex=Unified.ShareVortex(Confirm);
+                else
+                {
+                    // Restoring this player’s pack cancels a stale Steam rejoin.
+                    if(action=="restoreHost")Unified.ArmRejoin(null);
+                    Unified.Manage(action,Confirm);
+                }
+                ReadProfiles();
+            });
+            if(!Changed)stamp=null;
             Display();
+            if(sharedVortex){modStatus.Text="Guests can download this pack when they join.";Record("Vortex profile ready for guests.");}
+            if(action=="resume")Record("Automatic mod sharing is on.");
+            if(action=="unshare")Record("Mod sharing is off.");
+            if(action=="review")Record(pending?"Download left inactive.":"Selected the reviewed download.");
+            if(action=="local")Record("Restored your local mod profile.");
+            if(action=="restoreHost")
+            {
+                Record("Switched back to your own mods.");
+                if(openHost && !pending && !VortexChanged && net==0)LaunchGame("host");
+                return;
+            }
             if(pending) plan=null;
             else if(plan!=null && net==0) LaunchGame();
         }
         catch(Exception ex){plan=null;Error(ex.Message);Display();}
-        finally {DiscardDuplicatePlay();busy=false;}
+        finally {DiscardDuplicatePlay();busy=false;if(page==3)ToolPage();}
     }
 }

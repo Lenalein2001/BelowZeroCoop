@@ -140,8 +140,8 @@ internal static class AutoSort
         var text = Label(__instance);
         if (__instance.storageLabel==LockerCapacity.Title)
         {
-            Notices.Enqueue(CanRoute(text,Runtime.Current,true) && Runtime.Current?[Key.QuickStore]==1 ?
-                "F4 opens locker settings. Press B to deposit materials." : "Press F4 for locker settings.");
+            if (CanRoute(text,Runtime.Current,true) && Runtime.Current?[Key.QuickStore]==1)
+                Notices.Enqueue("Press B to deposit materials.");
             return;
         }
         if (Runtime.Current?[Key.SortSigns]!=1) return;

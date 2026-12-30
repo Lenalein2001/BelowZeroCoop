@@ -27,8 +27,8 @@ internal static partial class TechPistol
     private static void Hit(Vector3 origin, Vector3 direction, byte selected, float strength, Rules rules,
         ShooterProfile shooter = null)
     {
-        int range = rules[Key.PistolRange];
-        if (!Trace(origin, direction, range, out var hit)) return;
+        // Only the held beams and the size reset are instantaneous.
+        if (selected == Cannon || !Trace(origin, direction, rules[Key.PistolRange], out var hit)) return;
         var creature = Target(hit.collider);
         int damage = Damage(selected, rules, strength);
 #if COOP
@@ -38,8 +38,6 @@ internal static partial class TechPistol
         shooter = Player.main;
 #endif
         if (creature) Apply(shooter, creature, selected, damage, hit.point);
-        if (selected == Cannon && rules[Key.PistolBlast] > 0)
-            Blast(shooter, origin, hit.point + hit.normal * .05f, creature, rules[Key.PistolBlast], range, damage);
     }
 
     internal static int Splash(int damage, float distance, int radius)

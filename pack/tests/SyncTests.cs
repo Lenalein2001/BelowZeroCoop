@@ -63,16 +63,33 @@ internal static partial class Integration
         RunSync(role);
     }
 
+    // Keep host and guest approval receipts inside the disposable profiles.
+    private static object SyncHelper(string profile,string method,params object[] args)
+    {
+        string previous=Environment.GetEnvironmentVariable("LOCALAPPDATA");
+        try
+        {
+            Environment.SetEnvironmentVariable("LOCALAPPDATA",profile);
+            var helper=Assembly.Load(File.ReadAllBytes(Path.Combine(Scratch,"fixtures","BZModSync.exe")));
+            return helper.GetType("BelowZeroMods.GuestSetup",true).GetMethod(method).Invoke(null,args);
+        }
+        finally { Environment.SetEnvironmentVariable("LOCALAPPDATA",previous); }
+    }
+
     private static void RunSync(string role)
     {
         bool bootstrap=role=="bootstrap";
         bool steam=role.StartsWith("steam",StringComparison.Ordinal);
+        string deployment=Environment.GetEnvironmentVariable("BZ_TEST_VORTEX_GAME");
+        bool vortex=steam && (!string.IsNullOrEmpty(deployment) || Environment.GetEnvironmentVariable("BZ_TEST_VORTEX_ROLE")=="1");
+        bool icons=vortex && (Environment.GetEnvironmentVariable("BZ_TEST_ICON_ROLE")=="1" ||
+            !string.IsNullOrEmpty(Environment.GetEnvironmentVariable("BZ_MONITOR_TEST_GAME")));
         const ulong friend=76561198000000002;
         bool hosting=role=="steamhost" || role=="host" || role=="arthost" || bootstrap;
         bool art=hosting ? steam || role=="arthost" || bootstrap : Environment.GetEnvironmentVariable("BZ_TEST_ART")=="1";
         bool online=!steam && art && Environment.GetEnvironmentVariable("BZ_TEST_ART_DOWNLOAD")=="1";
         string pool=hosting ? Path.Combine(Scratch,"sync",Guid.NewGuid().ToString("N").Substring(0,10)) : Environment.GetEnvironmentVariable("BZ_TEST_POOL");
-        string home=Path.Combine(pool,hosting?"host":role=="steammismatch"?"mismatch":"guest");
+        string home=Path.Combine(pool,hosting?"host":role=="steammismatch"?"mismatch":role=="steamdecline"?"declined":"guest");
         string storage=Path.Combine(home,"BelowZeroCoopMods","BepInEx");
         string local=Path.Combine(storage,"plugins");
         string sync=Path.Combine(storage,"Sync");
@@ -112,6 +129,22 @@ internal static partial class Integration
                 File.Copy(Path.Combine(fixture,"plugins",dll),Path.Combine(local,dll));
                 var standard=ModSet.Capture(local).IncludePistol();
                 Check(ModSet.Approved(storage,"Standard.txt",standard.Digest),"launcher release digest");
+                if(vortex)
+                {
+                    if(icons)
+                        foreach(string name in WorkshopArt.Names)
+                        {
+                            var dir=Path.Combine(home,"BelowZeroCoopMods","Assets",
+                                WorkshopArt.Slot(name)>=WorkshopArt.FirstScreen?"ResourceMonitor":"AutosortLockers");
+                            Directory.CreateDirectory(dir);
+                            File.WriteAllBytes(Path.Combine(dir,WorkshopArt.Asset(name).File),WorkshopArt.Supplied(name,deployment,null));
+                        }
+                    Check((bool)SyncHelper(home,"PrepareAutomaticProfile",deployment),"host selected deployed Vortex features at startup");
+                    var active=ModSet.Inspect(storage,ModSet.Active(storage),out _);
+                    Check(ModSet.Active(storage)!=local && ModSet.Approved(storage,AutoShare.Receipt,active.Digest) &&
+                        !File.Exists(Path.Combine(sync,"Share.txt")) && !File.Exists(Path.Combine(sync,IconApproval.Pointer)),
+                        "reviewed Vortex deployment works without manual sharing approval");
+                }
             }
             else Check(!Directory.EnumerateFiles(local).Any(),"empty guest plugins");
         }
@@ -197,6 +230,8 @@ internal static partial class Integration
             ModShare.Prepare(storage,game);
         }
         else ManagedSync.Start(storage,PackPlugins,null,Component,game);
+        if(hosting && vortex)
+            Check(ModShare.Icons?.Count==(icons?6:0),"automatic Vortex host has exactly the available original icons");
         if (art && (hosting || role=="rejoin" || role=="steamrestart"))
         {
             Check(ModShare.Pistol!=null && ModSet.Hex(ModSet.Hash(ModShare.Pistol))==PistolArtwork.Digest,
@@ -207,8 +242,10 @@ internal static partial class Integration
         if(!hosting)
         {
             NetworkClient.Client=net;
-            int blocks=0,offers=0;
+            int blocks=0,offers=0,artBlocks=0;
             events.NetworkReceiveEvent+=(peer,reader,channel,delivery)=>{
+                if(reader.AvailableBytes>=6 && reader.RawData[reader.Position+5]==IconStream.Kind)
+                    Interlocked.Increment(ref artBlocks);
                 bool offer=reader.AvailableBytes==58 && reader.RawData[reader.Position+5]==0xa1;
                 if(reader.AvailableBytes>26 && reader.RawData[reader.Position+5]==0xa3)
                 {
@@ -232,7 +269,7 @@ internal static partial class Integration
                         plan.Matches(friend,ModSet.Hex(ModShare.Id),DateTime.UtcNow.Ticks) &&
                         SteamReturn.Take(storage,SteamReturn.Ready)==null,"one-use approval matches the newly loaded guest profile before reconnect");
                 }
-                if(art && (role=="download" || role=="steamdownload" || role=="steammismatch"))
+                if(art && (role=="download" || role=="steamdownload" || role=="steammismatch" || role=="steamdecline"))
                 {
                     // The Steam callback supplies this digest before BZ MP
                     // opens the LiteNetLib connection. Exercise the real offer.
@@ -257,12 +294,45 @@ internal static partial class Integration
                     if(!steam) File.WriteAllText(Path.Combine(sync,"SharedRuntime.txt"),GuestOffer.RuntimeId(true,true));
                 }
                 var peer=net.Connect("127.0.0.1",int.Parse(Environment.GetEnvironmentVariable("BZ_TEST_PORT")),"3.0.5");
+                if(role!="rejoin" && role!="steamrestart" && role!="steammismatch")
+                {
+                    WaitFor(()=>ModShare.PendingQuestion!=null,"mismatched profile prompts before download");
+                    var question=ModShare.PendingQuestion;
+                    Check(question.Peer==peer && question.Size>=8 && question.Size<=ModSet.Limit &&
+                        question.Message.Contains("Download") && question.Message.Contains("approval"),"guest sees size and review requirement");
+                    var pause=Stopwatch.StartNew();
+                    while(pause.ElapsedMilliseconds<180){Transport.Tick();Thread.Sleep(10);}
+                    Check(Volatile.Read(ref blocks)==0 && !File.Exists(pending) && ModShare.PendingQuestion==question &&
+                        Transport.Remote==null && activated.Count==0,"waiting for Yes sends no requests or player admission");
+                    if(role=="declinemods" || role=="steamdecline" || role=="expiremods" || role=="leaveoffer")
+                    {
+                        if(role=="expiremods")
+                        {
+                            var tx=AccessTools.Field(typeof(ModShare),"incoming").GetValue(null);
+                            AccessTools.Field(tx.GetType(),"Deadline").SetValue(tx,0L);
+                            Transport.Tick();
+                        }
+                        else if(role=="leaveoffer")peer.Disconnect();
+                        else ModShare.Answer(question,false);
+                        WaitFor(()=>net.ConnectedPeersCount==0 && ModShare.PendingQuestion==null,"cancelled consent cleared");
+                        ModShare.Answer(question,true);
+                        Check(Volatile.Read(ref blocks)==0 && !File.Exists(pending) &&
+                            !File.Exists(Path.Combine(sync,"SteamPending.txt")) && !File.Exists(Path.Combine(sync,"Current.txt")) &&
+                            !Directory.Exists(Path.Combine(sync,"Profiles")) && Transport.Remote==null && activated.Count==0 &&
+                            AccessTools.Field(typeof(SteamJoin),"offer").GetValue(null)==null,
+                            "late Yes after refusal, timeout or disconnect cannot start a download or restart");
+                        return;
+                    }
+                    ModShare.Answer(question,true);
+                    ModShare.Answer(question,false);
+                    Check(ModShare.PendingQuestion==null,"one decision per host connection");
+                }
                 if(role=="steammismatch")
                 {
                     WaitFor(()=>Volatile.Read(ref offers)>0,"server offered active profile");
                     var until=Stopwatch.StartNew();
                     while(until.ElapsedMilliseconds<500) { Transport.Tick(); Thread.Sleep(10); }
-                    Check(Volatile.Read(ref blocks)==0 && !File.Exists(pending) &&
+                    Check(ModShare.PendingQuestion==null && Volatile.Read(ref blocks)==0 && !File.Exists(pending) &&
                         !File.Exists(Path.Combine(sync,"SteamPending.txt")) && !File.Exists(Path.Combine(sync,"Current.txt")) &&
                         Transport.Remote==null && activated.Count==0,"wrong Steam profile rejected before transfer or admission");
                     Check(AccessTools.Field(typeof(SteamJoin),"offer").GetValue(null)==null &&
@@ -282,7 +352,8 @@ internal static partial class Integration
                     WaitFor(()=>peer.ConnectionState==ConnectionState.Connected || File.Exists(pending),"transfer started");
                     if(peer.ConnectionState==ConnectionState.Connected) peer.Send(new byte[]{1,2,3},0,DeliveryMethod.ReliableOrdered);
                     WaitFor(()=>File.Exists(pending) && net.ConnectedPeersCount==0,"finished download");
-                    Check(Transport.Remote==null && activated.Count==0 && !Directory.Exists(Path.Combine(sync,"Profiles")),
+                    Check(Transport.Remote==null && activated.Count==0 && Volatile.Read(ref artBlocks)==0 &&
+                        !Directory.Exists(Path.Combine(sync,"Profiles")),
                         "no automatic execution or player authorization");
                     var set=new ModSet(File.ReadAllBytes(pending));
                     Check(set.Digest==File.ReadAllText(Path.Combine(pool,"host.sha")),"host file hash");
@@ -291,12 +362,14 @@ internal static partial class Integration
                         Check(GuestOffer.ReadPointer(storage,"SteamPending.txt")==set.Digest,"Steam receipt tied to the completed transfer");
                         if(steam)
                         {
-                            Check(set.RequiresPistol && set.Files.Count==1 && ModSet.Active(storage)==local &&
+                            Check(set.RequiresPistol && set.Files.Count==(vortex?4:1) && ModSet.Active(storage)==local &&
                                 !ModSet.Approved(storage,Path.Combine("Approved",set.Digest+".txt"),set.Digest),
                                 "fresh Steam transfer has no prior approval");
+                            if(vortex)Check(VortexPolicy.Read(set).Length==VortexPolicy.Features.Count &&
+                                !VortexPolicy.Available(Key.ScannerBoost),"all reviewed features received but still inactive");
                             var offer=AccessTools.Field(typeof(SteamJoin),"offer").GetValue(null);
-                            Check(offer!=null && (bool)AccessTools.Field(offer.GetType(),"Trusted").GetValue(offer),
-                                "completed standard download offers a trusted restart");
+                            Check(offer!=null && (bool)AccessTools.Field(offer.GetType(),"Trusted").GetValue(offer)==!vortex,
+                                "only the standard download offers a trusted restart");
                             var plan=(SteamReturn)AccessTools.Field(offer.GetType(),"Plan").GetValue(offer);
                             Check(plan.Target.Argument==File.ReadAllText(Path.Combine(pool,"host.target")) &&
                                 plan.Matches(friend,set.Digest,DateTime.UtcNow.Ticks),"offer keeps the negotiated session and verified profile");
@@ -364,13 +437,60 @@ internal static partial class Integration
                     if(steam)
                     {
                         string digest=File.ReadAllText(Path.Combine(pool,"host.sha"));
+                        string[] expectedPlugins={"com.snmodding.nautilus","lena.bz.readouts"};
+                        if(vortex) expectedPlugins=expectedPlugins.Concat(new[]{"com.mrpurple6411.RadialTabs"}).ToArray();
                         Check(ModSet.Active(storage)!=local && !File.Exists(pending) &&
                             !File.Exists(Path.Combine(sync,"SteamPending.txt")) && ModSet.Hex(ModShare.Id)==digest &&
-                            activated.SequenceEqual(new[]{"com.snmodding.nautilus","lena.bz.readouts"}),"standard selected on restart");
+                            activated.OrderBy(x=>x).SequenceEqual(expectedPlugins.OrderBy(x=>x)),"approved profile selected on restart");
                         WaitFor(()=>Transport.Remote!=null && !Clock(),"host clock setting applied");
+                        if(icons)
+                        {
+                            Check(!Directory.Exists(Path.Combine(home,"common","Subnautica")) &&
+                                !Directory.Exists(Path.Combine(game,"BepInEx")) && ModShare.Icons==null &&
+                                !File.Exists(Path.Combine(sync,IconApproval.Pointer)) &&
+                                WorkshopArt.Names.All(n=>WorkshopIcons.Resolve(n,game,Path.GetDirectoryName(storage))==null),
+                                "empty guest with no local sources or right to re-share");
+                            Thread.Sleep(180);
+                            Check(Volatile.Read(ref artBlocks)==0,"no icons until fully joined");
+                            WorkshopIcons.RefreshSession();
+                            int previous=WorkshopIcons.Revision;
+                            File.WriteAllText(Path.Combine(pool,"guest.joined"),"ok");
+                            WaitFor(()=>Transport.Icon("BZResourceMonitorLarge")!=null,"joined guest received the last image");
+                            WorkshopIcons.RefreshSession();
+                            Check(WorkshopIcons.Revision!=previous,"the UI receives a refresh after late artwork");
+                            Check(Volatile.Read(ref artBlocks)==25 &&
+                                WorkshopArt.Names.Concat(new[]{"BZStandingSorter"}).All(n=>
+                                    WorkshopArt.Verified(n,WorkshopIcons.Resolve(n,game,Path.GetDirectoryName(storage)))) &&
+                                !Directory.EnumerateFiles(home,"*.png",SearchOption.AllDirectories).Any(),
+                                "six original images, seven slots, no PNG written on guest");
+                            Console.WriteLine("PASS joined guest resolved original icons across 25 LiteNetLib blocks without Sub 1, Vortex or PNG files");
+                        }
+                        if(vortex) Check(VortexPolicy.On(Key.NoShiny) && VortexPolicy.On(Key.ScannerBoost) &&
+                            VortexPolicy.On(Key.SnapGrid) && VortexPolicy.Available(Key.SwimCharge) &&
+                            VortexPolicy.On(Key.MonitorScreens) && VortexPolicy.On(Key.MonitorTake) && Runtime.Current[Key.MonitorIdle]==20,
+                            "guest loaded host features without local Vortex files");
                         Check(!(bool)readouts.GetType().GetField("Numbers").GetValue(readouts),"guest numbers default");
+                        if(vortex)
+                        {
+                            Check(Transport.ChargeTime(.1f)==0,"no backpack charging without server allowance");
+                            File.WriteAllText(Path.Combine(pool,"guest.swimming"),"ready");
+                            WaitFor(()=>Transport.ChargeTime(.02f)>0,"live movement grant from host");
+                        }
                         File.WriteAllText(Path.Combine(pool,"guest.ready"),"ready");
                         WaitFor(()=>Transport.Remote?[Key.Pistol]==0 && !Clock() && (bool)readouts.GetType().GetField("Numbers").GetValue(readouts),"live host settings");
+                        if(vortex)
+                        {
+                            Runtime.Change(Key.NoShiny,1);
+                            Runtime.Change(Key.MonitorTake,1);
+                            Runtime.Change(Key.MonitorIdle,10);
+                            Check(Transport.ChargeTime(.1f)==0 && !VortexPolicy.On(Key.SwimCharge),
+                                "host turned off backpack charging and revoked prior grant");
+                            Check(!VortexPolicy.On(Key.NoShiny) && !VortexPolicy.On(Key.ScannerBoost) &&
+                                VortexPolicy.On(Key.SnapGrid) && Runtime.Current[Key.SnapStep]==15 &&
+                                !VortexPolicy.On(Key.MonitorTake) && Runtime.Current[Key.MonitorIdle]==35 &&
+                                Runtime.Current[Key.ScanRadius]==350 && Runtime.Current[Key.ScanBonus]==75 &&
+                                !VortexPolicy.On(Key.ScanPulse) && !VortexPolicy.On(Key.StorageHints),"only the host can edit the live selection");
+                        }
                         // Direct field writes bypass Nautilus controls. They must be
                         // corrected by the guest's next managed settings poll.
                         Clock(true);
@@ -381,7 +501,16 @@ internal static partial class Integration
                         peer.Disconnect();
                         WaitFor(()=>Transport.Remote==null,"disconnect");
                         Transport.Tick();
+                        if(icons)
+                        {
+                            int previous=WorkshopIcons.Revision;
+                            WorkshopIcons.RefreshSession();
+                            Check(WorkshopIcons.Revision!=previous &&
+                                WorkshopArt.Names.All(n=>WorkshopIcons.Resolve(n,game,Path.GetDirectoryName(storage))==null),
+                                "disconnect clears every received image and notifies the UI");
+                        }
                         Check(Clock() && !(bool)readouts.GetType().GetField("Numbers").GetValue(readouts),"private clock and numbers restored");
+                        if(vortex) Check(!VortexPolicy.On(Key.SnapGrid),"disconnect clears guest authority");
                         string dll=Path.Combine(ModSet.Active(storage),"BelowZeroReadouts","BelowZeroReadouts.dll");
                         File.AppendAllText(dll,"changed");
                         try { ModShare.Prepare(storage,game); throw new Exception("accepted tampered profile"); }
@@ -430,6 +559,7 @@ internal static partial class Integration
         server.Version="3.0.5";
         server.Players=new Dictionary<string,AuthorizationProfile>();
         int joins=0,passed=0;
+        AuthorizationProfile swimmer=null;
         events.ConnectionRequestEvent+=request=>{
             if(!(bool)Call("RequireMod",request)) return;
             if(request.Data.GetString()!="3.0.5"){request.Reject();return;}
@@ -437,9 +567,10 @@ internal static partial class Integration
             var player=(AuthorizationProfile)FormatterServices.GetUninitializedObject(typeof(AuthorizationProfile));
             player.NetPeer=peer;
             player.IsAuthorized=true;
-            player.IsFullConnected=true;
+            player.IsFullConnected=!icons;
             Interlocked.Increment(ref joins);
             Call("First",player);
+            if(vortex){player.Health=80;Volatile.Write(ref swimmer,player);}
         };
         events.NetworkReceiveEvent+=(peer,reader,channel,delivery)=>{
             if((bool)Call("ServerReceive",peer,reader,channel,delivery)) Interlocked.Increment(ref passed);
@@ -469,7 +600,8 @@ internal static partial class Integration
                 hello[54]^=1;
                 Check(Wire.Challenge(hello,0,hello.Length,true)==Guid.Empty,"a changed plugin profile stays blocked");
             }
-            foreach(string stage in steam?new[]{"steammismatch","steamdownload","steamrestart"}:bootstrap?new[]{"rejoin"}:new[]{"interrupt","damaged","download","rejoin"})
+            foreach(string stage in steam?new[]{"steammismatch","steamdecline","steamdownload","steamrestart"}:
+                bootstrap?new[]{"rejoin"}:new[]{"declinemods","expiremods","leaveoffer","interrupt","damaged","download","rejoin"})
             {
                 var dirs=Environment.GetCommandLineArgs().Skip(2).ToArray();
                 if (bootstrap)
@@ -485,16 +617,52 @@ internal static partial class Integration
                 { UseShellExecute=false, CreateNoWindow=true, WorkingDirectory=pool,RedirectStandardOutput=true,RedirectStandardError=true };
                 psi.EnvironmentVariables["BZ_TEST_POOL"]=pool;
                 psi.EnvironmentVariables["BZ_TEST_ART"]=art?"1":"0";
+                if(vortex)
+                {
+                    psi.EnvironmentVariables.Remove("BZ_TEST_VORTEX_GAME");
+                    psi.EnvironmentVariables.Remove("BZ_MONITOR_TEST_GAME");
+                    psi.EnvironmentVariables.Remove("BZ_LOCAL_PISTOL_BUNDLE");
+                    psi.EnvironmentVariables["BZ_TEST_VORTEX_ROLE"]="1";
+                    if(icons)psi.EnvironmentVariables["BZ_TEST_ICON_ROLE"]="1";
+                }
                 if (online) psi.EnvironmentVariables.Remove("BZ_LOCAL_PISTOL_BUNDLE");
                 psi.EnvironmentVariables["BZ_TEST_PORT"]=net.LocalPort.ToString();
                 using var child=Process.Start(psi);
                 var timer=Stopwatch.StartNew();
                 bool changed=false;
+                var swimTimer=new Stopwatch();
                 while(!child.WaitForExit(10) && timer.ElapsedMilliseconds<(online?115000:22000))
                 {
+                    if(icons && stage=="steamrestart" && File.Exists(Path.Combine(pool,"guest.joined")))
+                        Volatile.Read(ref swimmer).IsFullConnected=true;
+                    if(vortex && stage=="steamrestart" && !changed && File.Exists(Path.Combine(pool,"guest.swimming")))
+                    {
+                        if(!swimTimer.IsRunning)swimTimer.Start();
+                        var player=Volatile.Read(ref swimmer);
+                        player.Position=new Subnautica.Network.Structures.ZeroVector3((float)swimTimer.Elapsed.TotalSeconds*5,-10,0);
+                        var packet=new Subnautica.Network.Models.Server.PlayerUpdatedArgs{
+                            Equipments=new List<TechType>{TechType.None,TechType.None,TechType.None,TechType.SwimChargeFins}};
+                        Call("ObserveFins",player,packet,true);
+                    }
                     if(art && (stage=="rejoin" || stage=="steamrestart") && !changed && File.Exists(Path.Combine(pool,"guest.ready")))
                     {
-                        Transport.Publish(Rules.Default.With(Key.Pistol,0));
+                        if(vortex)
+                        {
+                            // Edit via the launcher API and the game's own reload path. Bind
+                            // the fixture explicitly since the CLR can cache Known Folders.
+                            var config=Path.Combine(home,"BelowZeroCoopMods","Coop.cfg");
+                            var path=AccessTools.Field(typeof(Runtime),"ConfigPath");
+                            path.SetValue(null,config);
+                            Check((string)path.GetValue(null)==config && !File.Exists(config),"isolated host settings file");
+                            var view=(string[])SyncHelper(home,"ReadHostSettings");
+                            Check(view.Length==Rules.Options.Length+2,"all host settings available in the approved profile");
+                            SyncHelper(home,"SaveHostSettings",view[0],new[]{"Pistol=0","NoShiny=0","ScannerBoost=0","SnapStep=15","SwimCharge=0","MonitorTake=0","MonitorIdle=35","ScanRadius=350","ScanBonus=75","ScanPulse=0","StorageHints=0"});
+                            Check(File.Exists(config),"launcher wrote the host file");
+                            AccessTools.Method(typeof(Runtime),"Load").Invoke(null,null);
+                            Check(Runtime.Current[Key.SnapStep]==15 && !VortexPolicy.On(Key.NoShiny) &&
+                                !VortexPolicy.On(Key.SwimCharge) && !VortexPolicy.On(Key.MonitorTake) && Runtime.Current[Key.MonitorIdle]==35,"game read and published launcher changes");
+                        }
+                        else Transport.Publish(Rules.Default.With(Key.Pistol,0));
                         if(steam) readouts.GetType().GetField("Numbers").SetValue(readouts,true); else Value("Capacity",43);
                         changed=true;
                     }
@@ -505,16 +673,41 @@ internal static partial class Integration
                 Check(child.ExitCode==0,stage+" "+child.StandardError.ReadToEnd());
                 if(stage=="steamdownload")
                 {
-                    // This test double performs only the local handoff for a
-                    // verified standard set. The production launcher runs in
-                    // the isolated Windows launcher suite.
+                    // Simulate the process handoff. Nonstandard downloads must
+                    // still pass the real launcher's approval and hashing code.
                     string root=Path.Combine(pool,"guest","BelowZeroCoopMods","BepInEx");
                     var request=SteamReturn.Take(root,SteamReturn.Request);
                     Check(request!=null && request.Target.Argument==File.ReadAllText(Path.Combine(pool,"host.target")) &&
                         request.Matches(friend,ModSet.Hex(ModShare.Id),DateTime.UtcNow.Ticks) &&
                         SteamReturn.Take(root,SteamReturn.Request)==null,"one-use request survived the guest process boundary");
                     Check(ModSet.Pending(root).Digest==request.Digest && GuestOffer.ReadPointer(root,"SteamPending.txt")==request.Digest &&
-                        ModSet.Approved(root,"Standard.txt",request.Digest),"standard handoff tied to complete trusted guest download");
+                        ModSet.Approved(root,"Standard.txt",request.Digest)==!vortex,"handoff tied to completed guest download");
+                    if(vortex)
+                    {
+                        string guest=Path.Combine(pool,"guest");
+                        int prompts=0;
+                        int Review(bool allow)
+                        {
+                            Func<string,string,string,bool> trust=(kind,id,files)=>{
+                                Check(kind=="trust" && id==request.Digest && files.Contains("RadialTabs.dll") &&
+                                    files.Contains("Credits.txt") && files.Contains("Features.txt") && files.Contains("NoShinyForYou"),
+                                    "review exact host mods, feature list and credit list");
+                                prompts++;
+                                return allow;
+                            };
+                            return (int)SyncHelper(guest,"ManageShared","review",Path.Combine(guest,"common","SubnauticaZero"),
+                                GuestOffer.ReadPointer(root,"Standard.txt"),trust);
+                        }
+                        Check(Review(false)==1 && prompts==1 && ModSet.Active(root)==Path.Combine(root,"plugins") &&
+                            ModSet.Pending(root).Digest==request.Digest,"decline keeps local files selected");
+                        Check(Review(true)==0 && prompts==2,"guest explicitly trusted the Vortex profile");
+                        var folder=Path.Combine(ModSet.Active(root),"RadialTabs");
+                        Check(ModSet.Hex(ModSet.Hash(File.ReadAllBytes(Path.Combine(folder,"RadialTabs.dll"))))
+                            .Equals("6319C1ACC3823D52F9E5B008162A793341C3F7A21E77227072F952360F9DDF2F",StringComparison.OrdinalIgnoreCase) &&
+                            File.ReadAllText(Path.Combine(folder,"Credits.txt")).Contains("MrPurple6411"),
+                            "guest received the pinned plugin and attribution");
+                        Console.WriteLine("Vortex guest download, decline, approval and exact DLL with credit passed");
+                    }
                     request.Write(root,SteamReturn.Ready);
                 }
                 if (art && (stage=="rejoin" || stage=="steamrestart")) Check(changed && (steam ? (bool)readouts.GetType().GetField("Numbers").GetValue(readouts) : (int)Value("Capacity")==43),"host retained live changes");

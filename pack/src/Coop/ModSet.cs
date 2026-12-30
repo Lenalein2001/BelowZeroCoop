@@ -111,6 +111,32 @@ internal sealed class ModSet
         return new ModSet(stream.ToArray());
     }
 
+    // Merge reviewed in-memory files with the host's local snapshot. Reuse
+    // normal parsing, ordering and size checks, without a second disk scan.
+    internal ModSet WithFiles(IReadOnlyDictionary<string,byte[]> extra)
+    {
+        if(Files.Count+extra.Count>MaxFiles) throw new InvalidDataException("Too many shared files.");
+        var entries=Files.ToDictionary(f=>f.Path,StringComparer.OrdinalIgnoreCase);
+        using var stream=new MemoryStream();
+        using var writer=new BinaryWriter(stream,Utf8,true);
+        writer.Write(Format);
+        writer.Write(Files.Count+extra.Count);
+        foreach(var name in Files.Select(f=>f.Path).Concat(extra.Keys).OrderBy(n=>n,StringComparer.Ordinal))
+        {
+            if(!ValidName(name)) throw new InvalidDataException("Invalid shared filename.");
+            bool local=entries.TryGetValue(name,out var entry);
+            int size=local?entry.Size:extra[name].Length;
+            if(stream.Length+8+name.Length+size>Limit) throw new InvalidDataException("The shared profile exceeds 32 MiB.");
+            writer.Write(name.Length);
+            writer.Write(Utf8.GetBytes(name));
+            writer.Write(size);
+            if(local) writer.Write(Bytes,entry.Start,size);
+            else writer.Write(extra[name]);
+        }
+        var result=new ModSet(stream.ToArray());
+        return RequiresPistol ? result.IncludePistol() : result;
+    }
+
     internal ModSet IncludePistol()
     {
         if (RequiresPistol) return this;
@@ -232,6 +258,8 @@ internal sealed class ModSet
         }
         if(input.Position!=input.Length) throw new InvalidDataException("Unexpected trailing mod data.");
         Bytes=bytes;
+        if(Files.Any(f=>string.Equals(f.Path,VortexPolicy.Path,StringComparison.OrdinalIgnoreCase)))
+            VortexPolicy.Read(this);
         Id=Hash(bytes);
     }
 

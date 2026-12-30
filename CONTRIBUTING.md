@@ -28,6 +28,10 @@ The `-Test` switch runs 16 groups of offline checks, including settings, Steam s
 
 The wider suite includes optional Mono tests using Python 3, asset inspection with UnityPy and original art generation with Blender. Some fixtures use additional locally installed plugins, publisher downloads or historical private release archives. `pack\Package.ps1` is the maintainer's release workflow. It requires these fixtures and the publisher's Windows key. The public build uses the same launcher sources and skips only the signing step. An unsigned build is for inspection and testing. It cannot replace a trusted release.
 
+## Checking updates
+
+The [release workflow](pack/launcher/UPDATES.md) describes the signed launcher and startup receipt. A local source build uses `-CompileOnly` and cannot publish or activate updates. Maintainer tests exercise download verification, interrupted upgrades, offline startup, rejoining and the active shortcut. The public release contains one Windows EXE. Keep personal profiles, private artwork and test worlds out of it.
+
 ## Sending changes
 
 Keep each change focused. Include a regression test for behavior changes. For multiplayer features, describe what the host validates and how a guest receives the result. Say which checks you ran and distinguish local tests from a real two-PC session.

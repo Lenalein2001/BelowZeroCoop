@@ -31,6 +31,7 @@ internal static class LockerCraft
         internal StorageContainer Source;
         internal TechType Incoming;
         internal int Before;
+        internal int Total;
         internal string ItemId;
         internal float Deadline;
     }
@@ -67,7 +68,7 @@ internal static class LockerCraft
         return !Reserved(label) && !(Runtime.Current?[Key.AutoSort]==1 && SortBulk.IsInput(label));
     }
 
-    internal static Dictionary<TechType, int> Missing(IEnumerable<Ingredient> recipe, Func<TechType, int> count)
+    internal static Dictionary<TechType, int> Missing(IEnumerable<Ingredient> recipe, Func<TechType, int> count,int total=1)
     {
         var costs = new Dictionary<TechType, int>();
         if (recipe == null) return costs;
@@ -75,7 +76,7 @@ internal static class LockerCraft
         {
             if (part == null || part.amount <= 0 || part.techType == TechType.None) continue;
             costs.TryGetValue(part.techType, out int sum);
-            costs[part.techType] = checked(sum + part.amount);
+            costs[part.techType] = checked(sum + part.amount*total);
         }
         foreach (var type in costs.Keys.ToArray())
             costs[type] = Math.Max(0, costs[type] - count(type));
@@ -84,7 +85,7 @@ internal static class LockerCraft
 
     private static InventoryItem Plan(Request job)
     {
-        var needed = Missing(TechData.GetIngredients(job.Recipe), t => job.Bag.GetPickupCount(t));
+        var needed = Missing(TechData.GetIngredients(job.Recipe), t => job.Bag.GetPickupCount(t),job.Total);
         if (!needed.Values.Any(n => n > 0)) return null;
         var habitat = job.Machine.GetComponentInParent<Base>();
         if (!habitat) return null;
@@ -122,20 +123,20 @@ internal static class LockerCraft
         return first != null && job.Bag.container.HasRoomFor(sizes) ? first : null;
     }
 
-    private static Request Candidate(uGUI_CraftingMenu menu, object sender)
+    private static Request Candidate(uGUI_CraftingMenu menu, object sender,int total)
     {
         var rules = Runtime.Current;
         if (rules == null || rules[Key.Range] == 0 || !(menu.client is GhostCrafter machine) ||
             (TreeAction)ActionKind.GetValue(sender) != TreeAction.Craft) return null;
         var job = new Request { Session = rules, Menu = menu, Machine = machine, Bag = Inventory.main,
-            Sender = sender, Recipe = (TechType)Product.GetValue(sender) };
-        return Ready(job) && !CrafterLogic.IsCraftRecipeFulfilled(job.Recipe) ? job : null;
+            Sender = sender, Total=total, Recipe = (TechType)Product.GetValue(sender) };
+        return Ready(job) && SortBulk.InBag(job.Recipe,total)<total ? job : null;
     }
 
-    internal static bool CanSupply(uGUI_CraftingMenu menu,object sender)
+    internal static bool CanSupply(uGUI_CraftingMenu menu,object sender,int total=1)
     {
         if(pending!=null) return false;
-        var job=Candidate(menu,sender);
+        var job=Candidate(menu,sender,total);
         return job!=null && Plan(job)!=null;
     }
 
@@ -158,12 +159,12 @@ internal static class LockerCraft
         {
             if (pending != null) { Stop(); return false; }
             if (!___interactable || ___locked) return true;
-            var job = Candidate(__instance, __0);
+            var total = SortBulk.CountFor(__instance,__0);
+            var job = Candidate(__instance, __0,total);
             if (job == null) return true;
             var item = Plan(job);
-            if (item == null) return true;
+            if (item == null) return total==1;
             pending = job;
-            job.Deadline = Time.realtimeSinceStartup + 10f;
             Pull(job, item);
             return false;
         }
@@ -187,6 +188,7 @@ internal static class LockerCraft
             Stop();
             return;
         }
+        job.Deadline = Time.realtimeSinceStartup + 10f;
         job.ItemId = Network.Identifier.GetIdentityId(item.item.gameObject, false);
         job.Before = job.Bag.GetPickupCount(job.Incoming);
         Inventory.AddOrSwap(item, job.Bag.container);
@@ -214,7 +216,7 @@ internal static class LockerCraft
             if (job.Bag.GetPickupCount(job.Incoming) <= job.Before ||
                 job.Bag.container.GetItems(job.Incoming)?.Any(i => i.item &&
                     Network.Identifier.GetIdentityId(i.item.gameObject, false) == job.ItemId) != true) return;
-            if (CrafterLogic.IsCraftRecipeFulfilled(job.Recipe))
+            if (SortBulk.InBag(job.Recipe,job.Total)==job.Total)
             {
                 pending = null;
                 SortBulk.Submit(job.Menu,job.Sender);

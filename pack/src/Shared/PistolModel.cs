@@ -92,6 +92,14 @@ internal static class PistolModel
     internal static readonly Vector3 LocalSocket = new(.00645010f, -.1343f, .00578f);
     internal static readonly Vector3 BindOffset = new(-.1607452f, -.04753257f, -.00165664f);
 
+    // The short original model needs a one-handed clip. The built-in
+    // fallback has a longer foregrip for the cannon's support hand.
+    internal static TechType ArmPose => original ? TechType.LaserCutter : TechType.PropulsionCannon;
+    internal static readonly Vector3 GripOffset = new(.0145f, .0468f, -.0693f);
+    internal static readonly Quaternion GripRotation = new(-.530635f, -.418192f, -.694450f, .247549f);
+    internal static Vector3 WorldSocket => original ? LocalSocket : socket;
+    internal static Vector3 Muzzle => GripOffset + GripRotation * LocalSocket;
+
     private static bool TryOriginal()
     {
         try
@@ -244,6 +252,8 @@ internal static class PistolModel
             var body = armature.Find("body");
             if (!body || !body.Find("muzzle")) throw new InvalidOperationException("Missing pistol socket.");
             var mounted = body.Find("Pistol shell");
+            var tool = prefab.GetComponent<PropulsionCannonWeapon>();
+            if (tool) tool.hasFirstUseAnimation = false;
             if (world && filter.sharedMesh == world && mounted) return;
             if (!world || finishes == null || !finishes[0])
             {
@@ -262,8 +272,8 @@ internal static class PistolModel
             var shell = mounted ? mounted.gameObject : new GameObject("Pistol shell");
             shell.layer = first.gameObject.layer;
             shell.transform.SetParent(body, false);
-            shell.transform.localRotation = Quaternion.LookRotation(Vector3.up, Vector3.right);
-            shell.transform.localPosition = BindOffset;
+            shell.transform.localRotation = original ? GripRotation : Quaternion.LookRotation(Vector3.up, Vector3.right);
+            shell.transform.localPosition = original ? GripOffset : BindOffset;
             var mesh = shell.GetComponent<MeshFilter>() ?? shell.AddComponent<MeshFilter>();
             var view = shell.GetComponent<MeshRenderer>() ?? shell.AddComponent<MeshRenderer>();
             view.shadowCastingMode = first.shadowCastingMode;
@@ -274,7 +284,6 @@ internal static class PistolModel
 
             // Preserve PlayerTool draw/holster visibility and the reference
             // used by PropulsionCannon for its stock shader parameters.
-            var tool = prefab.GetComponent<PropulsionCannonWeapon>();
             if (tool && tool.renderers != null)
             {
                 for (int i = 0; i < tool.renderers.Length; ++i)
@@ -297,9 +306,8 @@ internal static class PistolModel
             if (original)
             {
                 if(!shell.GetComponent<PistolSight>()) shell.AddComponent<PistolSight>();
-                // Match the source pistol's one-handed pose. Its shorter
-                // barrel uses the same wrist centre and a nearer muzzle.
-                body.Find("muzzle").localPosition = BindOffset + new Vector3(LocalSocket.y, LocalSocket.z, LocalSocket.x);
+                // Keep the emitter at the barrel through draw and holster.
+                body.Find("muzzle").localPosition = Muzzle;
                 if (tool)
                 {
                     tool.ikAimLeftArm = false;

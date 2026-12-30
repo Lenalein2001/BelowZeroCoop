@@ -23,7 +23,7 @@ internal static partial class Integration
         var rules=Rules.Default;
         var list=new List<TechType>();
         CraftData.GetBuilderGroupTech(TechGroup.InteriorModules,list);
-        foreach(var type in new[]{Workshop.Sorter,Workshop.Target,Workshop.StandingSorter,Workshop.StandingTarget,Workshop.Unloader})
+        foreach(var type in new[]{Workshop.Sorter,Workshop.Target,Workshop.StandingSorter,Workshop.StandingTarget,Workshop.Unloader,MonitorItems.Small,MonitorItems.Large})
         {
             Check(list.Count(t=>t==type)==1,"already registered in builder");
             Check(CraftData.GetBuilderIndex(type,out var group,out var category,out var idx) &&
@@ -32,17 +32,31 @@ internal static partial class Integration
             Check(list.Count(t=>t==type)==1,"no duplicate builder entry");
         }
         var artwork=new HashSet<string>();
-        foreach(var m in Modules.All)
+        foreach(var m in Modules.All.Concat(Workshop.Entries).Concat(MonitorItems.Entries))
         {
-            var png=WorkshopIcons.Read(m.Name);
-            Check(png.Length>512 && png.Take(8).SequenceEqual(new byte[]{137,80,78,71,13,10,26,10}) &&
-                png[19]==128 && png[23]==128 && png[25]==6 && artwork.Add(Convert.ToBase64String(png)),"distinct 128px RGBA upgrade "+m.Name);
+            string key=m.Name;
+            Modules.Icon(SpriteManager.Group.Item,ref key);
+            Check(key==m.Model.AsString(),"native alias "+m.Name);
+            if(m.Id==Workshop.Pistol)
+            {
+                var png=WorkshopIcons.Read(m.Name);
+                Check(png.Length>512 && png.Take(8).SequenceEqual(new byte[]{137,80,78,71,13,10,26,10}) &&
+                    png[19]==128 && png[23]==128 && png[25]==6,"fallback pistol art");
+            }
+            else if(Modules.Lookup(m.Id)!=null)
+                Check(WorkshopIcons.Asset(m.Name).File==null && artwork.Add(key),"distinct stock upgrade "+m.Name);
+            else Check(WorkshopIcons.Asset(m.Name).File!=null,"reviewed local artwork "+m.Name);
+        }
+        foreach(var m in MonitorItems.Entries)
+        {
+            var cost=TechData.GetIngredients(m.Id);
+            Check(Modules.Entry(m.Id)==m && !Workshop.IsLocker(m.Id) && m.Unlock==TechType.Workbench &&
+                m.Id.EncodeKey().DecodeKey()==m.Id && m.Model==TechType.PictureFrame,"separate monitor identity");
+            Check(cost.Select(i=>i.techType).SequenceEqual(new[]{TechType.Glass,TechType.ComputerChip,TechType.AdvancedWiringKit}) &&
+                cost.All(i=>i.amount==(m.Id==MonitorItems.Small?1:2)),"monitor construction cost");
         }
         foreach(var m in Workshop.Entries)
         {
-            var png=WorkshopIcons.Read(m.Name);
-            Check(png.Length>512 && png.Take(8).SequenceEqual(new byte[]{137,80,78,71,13,10,26,10}) &&
-                png[19]==128 && png[23]==128 && png[25]==6 && artwork.Add(Convert.ToBase64String(png)),"distinct 128px RGBA icon "+m.Name);
             Check(m.Id.AsString()==m.Name && m.Id.EncodeKey().DecodeKey()==m.Id &&
                 TechTypeExtensions.FromString(m.Name.ToLowerInvariant(),out var parsed,true) && parsed==m.Id,"typed ID "+m.Name);
             Check(!Enum.IsDefined(typeof(TechType),m.Id) && Modules.Lookup(m.Id)==null && Workshop.Lookup(m.Id)==m,"ID isolation");
@@ -65,7 +79,7 @@ internal static partial class Integration
             if(m.Id==Workshop.Pistol) Check(tree.FindNodeById("Tools").FindNodeById(m.Name)!=null,"Personal / Tools");
         }
         var gun=Workshop.Lookup(Workshop.Pistol);
-        Check(artwork.Count==11,"all upgrades and workshop items have distinct art");
+        Check(artwork.Count==5,"five native upgrade sprites");
         var parts=TechData.GetIngredients(gun.Id);
         Check(TechData.GetCraftAmount(gun.Id)==1 && TechData.GetCraftTime(gun.Id,out var seconds) && seconds==5 &&
             TechData.GetItemSize(gun.Id).x==2 && TechData.GetItemSize(gun.Id).y==2,"pistol output");
@@ -130,6 +144,15 @@ internal static partial class Integration
             Check(restored.RemoveItem("stored79") && restored.HasRoomFor(new Metadata.StorageItem{ItemId="fresh",TechType=TechType.Quartz,Size=11}),"capacity after removal");
         }
         var nonce=Guid.NewGuid();
+        var sight=Transport.SightFrame(nonce,65532,1877,2000);
+        Check(Transport.ReadSight(sight,0,sight.Length,nonce,out var seen,out var hp,out var maximum) &&
+            seen==65532 && hp==1877 && maximum==2000,"host-confirmed pistol sight");
+        Check(!Transport.ReadSight(sight,0,31,nonce,out _,out _,out _) &&
+            !Transport.ReadSight(sight,0,32,Guid.NewGuid(),out _,out _,out _) &&
+            !Transport.ReadSight(sight,2,32,nonce,out _,out _,out _),"wrong sight session or length");
+        foreach(float invalid in new[]{float.NaN,float.PositiveInfinity,-1f,0f,2001f})
+            Check(!Transport.ReadSight(Transport.SightFrame(nonce,4,invalid,2000),0,32,nonce,out _,out _,out _),
+                "invalid creature health");
         foreach(byte mode in new byte[]{0,3,4})
         {
             var frame=Transport.ScaleFrame(nonce,65532,mode);

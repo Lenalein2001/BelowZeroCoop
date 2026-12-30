@@ -5,8 +5,157 @@ using Subnautica.Network.Models.Metadata;
 
 internal static partial class Integration
 {
+    private sealed class TestCollision : IPlasmaCollision
+    {
+        internal float Obstacle = float.PositiveInfinity;
+        internal float End;
+        internal int Calls;
+        public bool Check(UnityEngine.Vector3 a, UnityEngine.Vector3 b)
+        {
+            ++Calls;
+            End = b.z;
+            return a.z <= Obstacle && Obstacle <= b.z;
+        }
+    }
+
+    private static void PlasmaTests()
+    {
+        Check(Transport.AcceptTrigger(7,8,true,TechPistol.StartCharge,TechPistol.Cannon) &&
+            !Transport.AcceptTrigger(7,7,true,TechPistol.StartCharge,TechPistol.Cannon) &&
+            !Transport.AcceptTrigger(7,9,true,TechPistol.StartCharge,TechPistol.Cannon) &&
+            !Transport.AcceptTrigger(8,9,true,TechPistol.Cannon,TechPistol.Cannon) &&
+            !Transport.AcceptTrigger(7,8,true,TechPistol.StartCharge,TechPistol.Laser) &&
+            Transport.AcceptTrigger(8,9,false,TechPistol.Cannon,TechPistol.StartCharge),
+            "only one sequential charge release may accompany a press in the same delivery");
+        var eye = UnityEngine.Vector3.zero;
+        var muzzle = new UnityEngine.Vector3(.2f, -.1f, .6f);
+        var aim = UnityEngine.Vector3.forward;
+        var path = new PlasmaPath(eye, muzzle, aim, 1, 60);
+        Check(path.Valid && path.At(0) == muzzle && path.At(3) == aim * 3 && path.At(60) == aim * 60,
+            "barrel converges and remains on the original sight line");
+        Check(PlasmaPath.Distance(-1) == 0 && PlasmaPath.Distance(0) == 0 &&
+            Math.Abs(PlasmaPath.Distance(.16f) - 9.6f) < .001f &&
+            Math.Abs(PlasmaPath.Distance(.26f) - 19.6f) < .001f, "acceleration becomes constant speed");
+        var world = new TestCollision { Obstacle = 15 };
+        var flight = new PlasmaFlight();
+        Check(flight.Advance(path, 0, 60, world) == PlasmaStep.Waiting && world.Calls == 0, "no firing trace");
+        Check(flight.Advance(path, .16f, 60, world) == PlasmaStep.Flying && world.Calls == 3 && world.End < 15,
+            "no early damage, include barrel and bend in slow frame");
+        world.Obstacle = float.PositiveInfinity;
+        Check(flight.Advance(path, .31f, 60, world) == PlasmaStep.Flying && world.End > 15,
+            "target dodged after release");
+        world.Obstacle = 29;
+        Check(flight.Advance(path, .7f, 60, world) == PlasmaStep.Impact, "new blocker during skipped frames");
+        int seen = world.Calls;
+        Check(flight.Advance(path, 1, 60, world) == PlasmaStep.Waiting && world.Calls == seen,
+            "cannot hit twice");
+        world.Obstacle = .3f;
+        Check(new PlasmaFlight().Advance(path, .05f, 60, world) == PlasmaStep.Impact,
+            "thin cover between camera and muzzle");
+        world.Obstacle = 60.1f;
+        flight = new PlasmaFlight();
+        Check(flight.Advance(path, 2, 150, world) == PlasmaStep.Expired && world.End == 60,
+            "increased range cannot extend a fired shot");
+        Check(flight.Advance(path, 3, 150, world) == PlasmaStep.Waiting, "expired shots never burst");
+        flight = new PlasmaFlight();
+        Check(flight.Advance(path, .16f, 60, world) == PlasmaStep.Flying, "moving before live edit");
+        seen = world.Calls;
+        Check(flight.Advance(path, .2f, 5, world) == PlasmaStep.Expired && world.Calls == seen,
+            "shrinking range never sweeps backwards");
+        Check(new PlasmaFlight().Advance(path, 1, 60, null) == PlasmaStep.Expired && world.Calls == seen,
+            "observer cannot trigger impact");
+        for (int fps = 1; fps <= 240; fps++)
+        {
+            world.Obstacle = 18.001f;
+            flight = new PlasmaFlight();
+            int hits = 0;
+            for (int frame = 0; frame <= fps; frame++)
+            {
+                float now = (float)frame / fps;
+                if (flight.Advance(path, now, 60, world) != PlasmaStep.Impact) continue;
+                hits++;
+                Check(PlasmaPath.Distance(now) >= world.Obstacle &&
+                    PlasmaPath.Distance((frame - 1f) / fps) < world.Obstacle, "hit precisely on crossing " + fps);
+            }
+            Check(hits == 1, "one hit per shot at " + fps + " fps");
+        }
+        var session = Guid.NewGuid();
+        foreach (var e in new[] { new PlasmaEvent(130, 7, path), PlasmaEvent.End(130, 7, true, aim * 12),
+            PlasmaEvent.End(130, 7, false, default) })
+        {
+            var frame = e.Frame(session);
+            var buffer = new byte[frame.Length + 5];
+            frame.CopyTo(buffer, 3);
+            Check(PlasmaEvent.Read(buffer, 3, frame.Length, session, out var r) && r.Id == e.Id &&
+                r.Owner == e.Owner && r.Action == e.Action && r.Point == e.Point &&
+                (r.Action != PlasmaEvent.Launch || (r.Path.Muzzle == muzzle && r.Path.Aim == aim &&
+                r.Path.Range == 60 && r.Path.Strength == 1)), "plasma event offset and fields");
+            Check(!PlasmaEvent.Read(frame, 0, frame.Length, Guid.NewGuid(), out _) &&
+                !PlasmaEvent.Read(frame, 0, frame.Length, Guid.Empty, out _) &&
+                !PlasmaEvent.Read(frame, 1, frame.Length, session, out _) &&
+                !Transport.ReadEffect(frame, 0, frame.Length, session, out _, out _, out _, out _) &&
+                !TechPistol.ValidAim(frame, out _), "plasma messages isolated from shots and beams");
+            for (int len = 0; len < frame.Length; ++len)
+                Check(!PlasmaEvent.Read(frame, 0, len, session, out _), "truncated event");
+            var bad = e.Frame(session);
+            Array.Clear(bad, 22, 4);
+            Check(!PlasmaEvent.Read(bad, 0, bad.Length, session, out _), "zero id");
+            bad = e.Frame(session);
+            bad[27] = (byte)(frame.Length == 70 ? 2 : 1);
+            Check(!PlasmaEvent.Read(bad, 0, bad.Length, session, out _), "wrong event length");
+            for (int i = 28; i + 4 <= frame.Length; i += 4)
+            {
+                bad = e.Frame(session);
+                BitConverter.GetBytes(float.NaN).CopyTo(bad, i);
+                Check(!PlasmaEvent.Read(bad, 0, bad.Length, session, out _), "nonfinite plasma field");
+            }
+        }
+        foreach(var invalid in new[]{new PlasmaPath(eye,muzzle,aim,1,151),new PlasmaPath(eye,muzzle,aim,1,0),
+            new PlasmaPath(eye,muzzle,aim,.1f,40),new PlasmaPath(eye,muzzle,aim,2,40),
+            new PlasmaPath(eye,aim*2,aim,1,40),new PlasmaPath(eye,muzzle,eye,1,40)})
+            Check(!PlasmaEvent.Read(new PlasmaEvent(4,1,invalid).Frame(session),0,70,session,out _),
+                "reject untrusted path");
+        Check(!Transport.ReadEffect(Transport.EffectFrame(session, 7, TechPistol.Cannon, 1, aim),
+            0, 40, session, out _, out _, out _, out _), "legacy cannon event cannot create a duplicate ball");
+    }
+
     private static void TechPistolTests()
     {
+        byte selected = TechPistol.Laser;
+        foreach (byte expected in new[] { TechPistol.Cannon, TechPistol.Big, TechPistol.Small, TechPistol.Laser })
+        {
+            selected = TechPistol.NextMode(selected);
+            Check(selected == expected, "one mode per alternate press " + expected);
+        }
+        Check(TechPistol.ActionFor(TechPistol.Laser, false, false, true, false) == TechPistol.Laser,
+            "sustained laser while the mapped trigger is held");
+        Check(TechPistol.ActionFor(TechPistol.Cannon, false, true, true, false) == TechPistol.StartCharge &&
+            TechPistol.ActionFor(TechPistol.Cannon, true, false, true, false) == 0 &&
+            TechPistol.ActionFor(TechPistol.Cannon, true, false, false, false) == TechPistol.Cannon &&
+            TechPistol.ActionFor(TechPistol.Cannon, false, false, false, false) == 0,
+            "press, hold, release and idle use distinct samples");
+        Check(TechPistol.ActionFor(TechPistol.Cannon, false, false, true, false) == 0,
+            "switching while held requires a fresh cannon press");
+        foreach (byte resize in new[] { TechPistol.Big, TechPistol.Small })
+            Check(TechPistol.ActionFor(resize, false, true, true, false) == resize &&
+                TechPistol.ActionFor(resize, false, false, true, false) == resize &&
+                TechPistol.ActionFor(resize, false, true, true, true) == TechPistol.Reset,
+                "resize while held, deconstruct takes priority " + resize);
+        foreach (byte beam in new[] { TechPistol.Laser, TechPistol.Big, TechPistol.Small })
+        {
+            var pulses = new TechPistol.Capacitor();
+            float delay = beam == TechPistol.Laser ? .25f : .5f;
+            Check(pulses.Fire(beam, 0, 100, out _) &&
+                TechPistol.Sustain(0, beam, true, false) &&
+                !pulses.Fire(beam, delay - .01f, 100, out _) &&
+                TechPistol.Sustain(beam, beam, false, pulses.Cooling(delay - .01f)) &&
+                pulses.Fire(beam, delay, 100, out _), "beam spans cooldown without extra hits " + beam);
+            Check(!TechPistol.Sustain(beam, 0, false, true) && !TechPistol.Sustain(beam, beam, false, false) &&
+                !TechPistol.Sustain(beam, TechPistol.Cannon, true, true) &&
+                !TechPistol.Sustain(beam, TechPistol.Reset, true, false) &&
+                !TechPistol.Sustain(0, beam, false, true), "release, empty, cannon, reset, and blocked press " + beam);
+        }
+        PlasmaTests();
         var energy = new TechPistol.Capacitor();
         Check(!energy.Fire(0, 0, 100, out _) && !energy.Fire(7, 0, 100, out _) &&
             !energy.Fire(1, float.NaN, 100, out _) && !energy.Fire(1, float.PositiveInfinity, 100, out _),
@@ -51,6 +200,22 @@ internal static partial class Integration
         {
             aim[0] = (byte)mode;
             Check(TechPistol.ValidAim(aim, out _) == (mode >= 1 && mode <= 6), "request mode " + mode);
+        }
+        var session = Guid.NewGuid();
+        foreach (byte visual in new byte[] { 0, 1, 3, 4 })
+        {
+            var frame = Transport.EffectFrame(session, 7, visual, .75f, new UnityEngine.Vector3(-3, 1, 2));
+            Check(Transport.ReadEffect(frame, 0, frame.Length, session, out var owner, out var effect, out var power, out var target) &&
+                owner == 7 && effect == visual && power == .75f && target.x == -3 && target.z == 2,
+                "observer frame " + visual);
+            Check(!Transport.ReadEffect(frame, 0, frame.Length, Guid.NewGuid(), out _, out _, out _, out _) &&
+                !Transport.ReadEffect(frame, 0, 39, session, out _, out _, out _, out _) &&
+                !TechPistol.ValidAim(frame, out _), "effects are session scoped and cannot fire shots");
+            frame[23] = TechPistol.StartCharge;
+            Check(!Transport.ReadEffect(frame, 0, 40, session, out _, out _, out _, out _), "cannot transmit charge as effect");
+            frame[23] = visual;
+            BitConverter.GetBytes(float.NaN).CopyTo(frame, 28);
+            Check(!Transport.ReadEffect(frame, 0, 40, session, out _, out _, out _, out _), "reject nonfinite target");
         }
         var hand = new Subnautica.Network.Models.Server.PlayerUpdatedArgs { ItemInHand = Workshop.Pistol };
         var movement = Subnautica.Network.Core.NetworkTools.Deserialize<Subnautica.Network.Models.Server.PlayerUpdatedArgs>(

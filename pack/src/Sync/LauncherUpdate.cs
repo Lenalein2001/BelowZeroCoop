@@ -57,12 +57,26 @@ internal static partial class GuestSetup
                 // the next launch can use the last working signed release.
                 ModSet.Write(LauncherRelease.Attempt(Storage),Encoding.ASCII.GetBytes(pending.Digest));
                 var copy=LauncherRelease.FileFor(Storage,pending.Version);
-                GuestBundle.PutOnce(copy,bytes);
-                return OpenRelease(pending);
+                using var repair=new Activation();
+                repair.SignedCopy(copy,bytes);
+                var next=OpenRelease(pending);
+                repair.Commit();
+                return next;
             }
         }
         return active!=null && active.Version>current?OpenRelease(active):null;
     }
+
+    // Only the three publisher-signed private builds may be replaced
+    // without a version bump. Never move between them or back to one.
+    private static bool TestDigest(string digest) => digest is
+        "22E12CFA2CCE721B987FF0CE0D1A3AD4EE1CEF0333DD58AB2B0E4A44E41C3837" or
+        "3323BF5343C32BBE35130D6ED9BE945A967A26BA9694D7CEA419C1715C241A1D" or
+        "6B548FB149415DA0732BB30D27CE02A13B60AFCB91D41ED0DEEC0CED6374389C";
+
+    private static bool PreviousTest(LauncherRelease active, LauncherRelease release) =>
+        active?.Version == 14000 && release?.Version == 14000 &&
+        TestDigest(active.Digest) && !TestDigest(release.Digest);
 
     public static void VerifyLauncher(string path)
     {
@@ -71,7 +85,7 @@ internal static partial class GuestSetup
             throw new InvalidDataException("This launcher is incomplete or has changed. Get a fresh copy from the pack creator.");
         var active=ActiveRelease();
         if(active!=null && (active.Version>release.Version ||
-            (active.Version==release.Version && active.Digest!=release.Digest)))
+            (active.Version==release.Version && active.Digest!=release.Digest && !PreviousTest(active,release))))
             throw new InvalidDataException("Another release is already installed. Open your latest copy of Below Zero Co-op.");
     }
 
@@ -92,17 +106,27 @@ internal static partial class GuestSetup
         var release=LauncherRelease.Inspect(image);
         if(release==null || release.Version!=LauncherRelease.Current)
             throw new InvalidDataException("The local launcher failed verification.");
-        GuestBundle.PutOnce(SteamReturn.Launcher(Storage),image);
+        var predecessor=ActiveRelease();
+        string cached=SteamReturn.Launcher(Storage);
+        if(PreviousTest(predecessor,release))
+        {
+            // Validate both the active receipt and the exact installed bytes.
+            byte[] previous=CacheBytes(cached,LauncherRelease.Limit);
+            if(!predecessor.Matches(previous))
+                throw new IOException("The installed test launcher changed. Repair it with your previous download first.");
+            activation.RestoreCache(cached,image,previous);
+        }
+        else activation.SignedCopy(cached,image);
         using var locked=OpenRelease(release);
         string digest=ModSet.Hex(ModSet.Hash(image));
         string marker=LauncherRelease.Active(Storage);
         string pin=Path.Combine(Storage,"Sync","Launcher.sha256");
         var old=ActiveRelease();
-        if(old!=null && (old.Version>release.Version || old.Version==release.Version && old.Digest!=release.Digest))
+        if(old!=null && (old.Version>release.Version || old.Version==release.Version && old.Digest!=release.Digest && !PreviousTest(old,release)))
             throw new IOException("A newer or different launcher was already activated.");
         // Share the profile transaction. If the launcher pin, receipt, game
         // switch or runtime fails, all previously active pointers are restored.
-        activation.Pointer(pin,digest);
+        activation.DerivedPin(pin,digest);
         if(old==null || !old.Receipt.SequenceEqual(release.Receipt))
             activation.Set(marker,release.Receipt,old?.Receipt);
     }

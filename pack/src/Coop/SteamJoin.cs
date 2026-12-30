@@ -23,6 +23,8 @@ internal static class SteamJoin
     private static SteamGateway gateway;
     private static bool readLaunch, closing, failed, advertised, warned;
     private static double next, deadline, retry;
+    private static double waitingSince=-1;
+    private static string lastStatus;
     private static int joining, generation;
     private static string expectedAddress;
     private static int expectedPort;
@@ -181,6 +183,25 @@ internal static class SteamJoin
         address==expectedAddress && port==expectedPort && Now<expectedUntil ? expectedProfile : null;
     internal static double Now => (double)Stopwatch.GetTimestamp()/Stopwatch.Frequency;
     internal static bool Available => gateway!=null;
+    internal static bool CanCancel => gateway?.Sessions.CanCancel==true;
+    internal static bool WaitingForNetwork => waitingForNetwork;
+    internal static void CancelSearch()
+    {
+        if(!CanCancel)return;
+        gateway.Sessions.CancelGuest();
+        resuming=null;
+        waitingForNetwork=false;
+    }
+    internal static bool Joining => joining!=0 || gateway?.Sessions.Connecting==true ||
+        resuming!=null || awaitingLauncher!=null || prompting || Volatile.Read(ref offer)!=null;
+    internal static void ListFriends(Action<string,Action> add)
+        => ListFriends((_,name,join)=>add(name,join));
+    internal static void ListFriends(Action<SteamTarget,string,Action> add)
+    {
+        if(gateway==null || Busy || !Ready())return;
+        try { gateway.FindFriends(add); }
+        catch(Exception ex) { Debug.LogWarning("[BZ Mods] Steam friends unavailable. "+ex.GetType().Name); }
+    }
     internal static bool Busy => joining!=0 || Network.IsMultiplayerActive || Network.IsHost ||
         MultiplayerMainMenu.IsClicked || NetworkClient.IsConnectedToServer || NetworkClient.IsConnectingToServer ||
         NetworkServer.IsConnecting() || NetworkServer.IsConnected() || Player.main || ManagedSync.Failed ||
@@ -213,7 +234,7 @@ internal static class SteamJoin
     }
 
     // Avoid joining from the title scene, a running solo save or an incomplete MP menu.
-    private static bool Ready()
+    internal static bool Ready()
     {
         if(!SceneManager.GetSceneByName("XMenu").isLoaded || !uGUI.isInitialized || !uGUI.main ||
             !uGUI.main.loading || !uGUI_MainMenu.main || !MainMenuRightSide.main || Settings.IsBepinexInstalled)
@@ -239,6 +260,8 @@ internal static class SteamJoin
         if(closing || Now<next) return;
         double now=Now;
         next=now+0.1;
+        // Direct invite codes use the same flow even when Steam is offline.
+        GuestDownload.Tick();
         try
         {
             if(failed) { Reset(); failed=false; retry=now+10; return; }
@@ -264,7 +287,7 @@ internal static class SteamJoin
 
             var sessions=gateway.Sessions;
             CheckRestart();
-            string code=HostCode();
+            string code=HostCode()?.Trim();
             bool busy=Busy;
             bool menu=!busy && sessions.Connecting && Ready();
             if(menu && sessions.WaitingForMenu && !NetworkReady())
@@ -276,16 +299,29 @@ internal static class SteamJoin
             else waitingForNetwork=false;
             sessions.Tick(now,code,menu,busy);
             if(!sessions.Connecting && joining==0) resuming=null;
+            bool valid=SteamSessions.ValidCode(code);
+            string status=string.IsNullOrEmpty(code)?"idle":!valid?"waiting for a supported BZ MP lobby":
+                !sessions.SocketOpen?"opening relay socket":!sessions.Listening?"publishing friend session":
+                gateway.JoinButton?"Join Game published":"available in Multiplayer";
+            if(status!=lastStatus)
+            {
+                Debug.Log("[BZ Mods] Steam hosting: "+status+".");
+                lastStatus=status;
+            }
             if(sessions.Listening!=advertised)
             {
                 advertised=sessions.Listening;
-                if(advertised) Notices.Enqueue("Steam friends can now join your game.");
+                if(advertised) Notices.Enqueue(gateway.JoinButton ? "Steam friends can now join your game." :
+                    "Friends can join from Multiplayer on the main menu.");
             }
-            if(code==null || advertised) warned=false;
-            else if(!warned)
+            if(string.IsNullOrEmpty(code) || advertised) { warned=false;waitingSince=-1; }
+            else if(waitingSince<0) waitingSince=now;
+            else if(!warned && now-waitingSince>=15)
             {
                 warned=true;
-                Notices.Enqueue("Steam joining is unavailable. You can still use the BZ MP invite code.");
+                Notices.Enqueue(!valid ? "Waiting for a valid BZ MP lobby. Steam will retry automatically." :
+                    !sessions.SocketOpen ? "Steam's relay is still connecting. We'll keep trying." :
+                    "Steam hasn't published your session yet. Check your Steam connection. We'll keep trying.");
             }
         }
         catch(Exception ex)
@@ -378,6 +414,9 @@ internal static class SteamJoin
         waitingForNetwork=false;
         gateway=null;
         advertised=false;
+        lastStatus=null;
+        warned=false;
+        waitingSince=-1;
         try { old?.Dispose(); }
         catch(Exception ex) { Debug.LogWarning("[BZ Mods] Steam cleanup failed. "+ex.GetType().Name); }
         Cancel(!closing);

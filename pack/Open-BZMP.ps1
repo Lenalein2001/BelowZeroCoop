@@ -13,8 +13,8 @@ $helper = Join-Path $PSScriptRoot BZCoopLauncher.exe
 $sync = Join-Path $PSScriptRoot BZModSync.exe
 if ($Share -and $CheckOnly) { throw 'Choose either Share or CheckOnly.' }
 if ($Share) {
-    if (!(Test-BZPath $sync) -or [Reflection.AssemblyName]::GetAssemblyName($sync).FullName -notlike 'BZModSync, Version=0.13.0.0,*') {
-        throw 'Extract the full 0.13.0 package and run Install.cmd first.'
+    if (!(Test-BZPath $sync) -or [Reflection.AssemblyName]::GetAssemblyName($sync).FullName -notlike 'BZModSync, Version=0.14.0.0,*') {
+        throw 'Extract the full 0.14.0 package and run Install.cmd first.'
     }
     & $sync host $game
     if ($LASTEXITCODE -eq 1) { 'Sharing settings unchanged.'; return }
@@ -32,11 +32,11 @@ foreach ($pair in @(
 }
 foreach ($component in @(
     @{ Path=$helper; Name='BZCoopLauncher, Version=3.0.5.0,*' }
-    @{ Path=$sync; Name='BZModSync, Version=0.13.0.0,*' }
-    @{ Path="$BZMultiplayer\Plugins\BelowZeroCoopMods.dll"; Name='BelowZeroCoopMods, Version=0.13.0.0,*' }
+    @{ Path=$sync; Name='BZModSync, Version=0.14.0.0,*' }
+    @{ Path="$BZMultiplayer\Plugins\BelowZeroCoopMods.dll"; Name='BelowZeroCoopMods, Version=0.14.0.0,*' }
 )) {
     if (!(Test-BZPath $component.Path) -or [Reflection.AssemblyName]::GetAssemblyName($component.Path).FullName -notlike $component.Name) {
-        throw 'Extract the full 0.13.0 package and run Install.cmd first.'
+        throw 'Extract the full 0.14.0 package and run Install.cmd first.'
     }
 }
 $storage = Join-Path $env:LOCALAPPDATA 'BelowZeroCoopMods\BepInEx'

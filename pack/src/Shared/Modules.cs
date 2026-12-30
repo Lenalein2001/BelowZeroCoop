@@ -106,9 +106,16 @@ internal static class Modules
     {
         foreach (var m in All) yield return m;
         foreach (var m in Workshop.Entries) yield return m;
+#if COOP
+        foreach (var m in MonitorItems.Entries) yield return m;
+#endif
     }
 
-    private static Module Entry(TechType id) => Lookup(id) ?? Workshop.Lookup(id);
+    internal static Module Entry(TechType id) => Lookup(id) ?? Workshop.Lookup(id)
+#if COOP
+        ?? MonitorItems.Lookup(id)
+#endif
+        ;
 
     internal static void Register()
     {
@@ -163,6 +170,13 @@ internal static class Modules
     {
         var item = Entry(__0);
         if (item == null) return true;
+#if COOP
+        if (MonitorItems.IsScreen(__0))
+        {
+            __result=VortexPolicy.On(Key.MonitorScreens) && KnownTech.Contains(item.Unlock);
+            return false;
+        }
+#endif
         __result = Workshop.Unlocked(item,Runtime.Current,KnownTech.Contains);
         return false;
     }
@@ -257,7 +271,7 @@ internal static class Modules
             var request = CraftData.GetPrefabForTechTypeAsync(item.Model);
             yield return request;
             var model = request.GetResult();
-            if (!model || (Workshop.IsLocker(item.Id) ? !model.GetComponent<Constructable>() : !model.GetComponent<Pickupable>())) throw new InvalidOperationException("Missing model for " + item.Title);
+            if (!model || (item.Equipment==EquipmentType.None ? !model.GetComponent<Constructable>() : !model.GetComponent<Pickupable>())) throw new InvalidOperationException("Missing model for " + item.Title);
             if (!Prefabs.TryGetValue(item.Id, out prefab) || !prefab)
             {
                 if (!templates)
@@ -269,6 +283,9 @@ internal static class Modules
                 prefab = UnityEngine.Object.Instantiate(model, templates.transform, false);
                 prefab.name = item.Name;
                 if (Workshop.IsLocker(item.Id)) Workshop.PrepareLocker(prefab,item.Id);
+#if COOP
+                else if (MonitorItems.IsScreen(item.Id)) MonitorItems.ConfigureScreen(prefab,item.Id);
+#endif
                 else
                 {
                     var tag = prefab.GetComponent<TechTag>() ?? prefab.AddComponent<TechTag>();

@@ -9,7 +9,7 @@ internal static class MapPolicy
 {
     private static PropertyInfo options, instance;
     private static MethodInfo refresh;
-    private static FieldInfo started, fog, radius, coordinates, transparency;
+    private static FieldInfo started, fog, radius, coordinates, transparency, opacity, iconSize;
     private static Rules applied;
     private static object rendered;
     private static bool bound;
@@ -27,8 +27,11 @@ internal static class MapPolicy
         radius = settings.GetField("revealingDistance");
         coordinates = settings.GetField("showCoordinates");
         transparency = settings.GetField("fogTransparency");
+        opacity = settings.GetField("mapTransparency");
+        iconSize = settings.GetField("iconsScale");
+        CoopMap.Bind(controller);
         if (options == null || instance == null || started == null || refresh == null || fog == null ||
-            radius == null || coordinates == null || transparency == null)
+            radius == null || coordinates == null || transparency == null || opacity == null || iconSize == null)
             throw new InvalidOperationException("Unsupported map settings.");
 
         var harmony = new Harmony("lena.bz.map.rules");
@@ -62,6 +65,8 @@ internal static class MapPolicy
         radius.SetValue(target, rules[Key.Radius]);
         coordinates.SetValue(target, rules[Key.Coordinates] == 1);
         transparency.SetValue(target, rules[Key.FogTransparency] / 100f);
+        opacity.SetValue(target, rules[Key.MapOpacity] / 100f);
+        iconSize.SetValue(target, rules[Key.IconSize] / 100f);
     }
 
     internal static void Tick()
@@ -70,16 +75,19 @@ internal static class MapPolicy
         var current = Runtime.Current;
         if (current == null)
         {
+            CoopMap.Clear();
             rendered = null;
             applied = null;
             return;
         }
-        if (ReferenceEquals(applied, current) && rendered is UnityEngine.Object live && live) return;
+        if (ReferenceEquals(applied, current) && rendered is UnityEngine.Object live && live)
+        {
+            CoopMap.Tick(live,current);
+            return;
+        }
         var active = instance.GetValue(null);
         if (!(active is UnityEngine.Object map) || !map || !(bool)started.GetValue(active)) return;
-        applied = current;
-        rendered = map;
-        try { refresh.Invoke(active, null); }
+        try { refresh.Invoke(active, null); applied=current; rendered=map; CoopMap.Tick(map,current,true); }
         catch (Exception e) { Debug.LogWarning("[BZ Mods] Map refresh failed. " + e.GetBaseException().Message); }
     }
 }

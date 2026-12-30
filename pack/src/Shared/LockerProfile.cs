@@ -20,7 +20,7 @@ internal sealed class LockerProfile
     internal bool Enabled=true, Private;
     internal string Name;
     internal readonly List<int> Filters=new();
-    internal readonly string[] Colors={"F3FBFF","48ECD5","A4D7F2","55D4FF","61E2D6"};
+    internal readonly string[] Colors={"F3FBFF","FFFFFF","A4D7F2","55D4FF","61E2D6"};
     internal bool Target => Recipe is Workshop.Target or Workshop.StandingTarget;
     internal bool Active => Enabled && !Private;
 
@@ -37,13 +37,11 @@ internal sealed class LockerProfile
         {
             p.Name="Dock unloader";
             p.Sources=3;
-            p.Colors[1]="86CBFF";
             p.Colors[4]="78B1FF";
         }
         else
         {
             p.Name="Auto sorter";
-            p.Colors[1]="FFB441";
             p.Colors[4]="FFB151";
         }
         return p;

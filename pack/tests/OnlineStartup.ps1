@@ -21,10 +21,10 @@ $env:APPDATA="$Fixture\r"
 $game="$Fixture\steamapps\common\SubnauticaZero"
 $homeDir="$env:LOCALAPPDATA\BelowZeroCoopMods"
 $sync="$homeDir\BepInEx\Sync"
-$old="$root\out\BelowZeroCoop-0.12.0.exe"
+$old="$root\out\BelowZeroCoop-0.13.0.exe"
 $version=[Reflection.AssemblyName]::GetAssemblyName($Launcher).Version.ToString(3)
 $previous=Get-ChildItem -LiteralPath $Fixture -Directory -Filter 'forward-*'
-if(@($previous).Count -ne 1 -or (Get-FileHash $old).Hash -cne 'F2AADE044BD35E4201093ABA680E734C684597ED6BCB6F43B16FD49BB141E798'){
+if(@($previous).Count -ne 1 -or (Get-FileHash $old).Hash -cne 'FD6B2C5B5D7DB8BF4A5638BD7E60E96705C1FC8FAD8A16B9915C98C6760B2AD3'){
     throw 'Previous signed launcher or simulated older wrapper missing.'
 }
 $stub=Join-Path $previous.FullName 'Older.exe'
@@ -71,8 +71,8 @@ try{
         $moved++
     }
     $prior=Invoke-UpdateStep $old '--prepare' 'baseline'
-    if($prior -notmatch 'Verified Below Zero Co-op 0\.12\.0' -or (Test-Path $target)){throw 'No genuine 0.12.0 baseline.'}
-    "PASS stock 0.12.0 prepared the disposable game with no cached new EXE"
+    if($prior -notmatch 'Verified Below Zero Co-op 0\.13\.0' -or (Test-Path $target)){throw 'No genuine 0.13.0 baseline.'}
+    "PASS stock 0.13.0 prepared the disposable game with no cached new EXE"
     $download=Invoke-UpdateStep $stub '--update' 'download'
     if($download -notmatch 'Downloading Below Zero Co-op' -or $download -notmatch 'Starting the updated launcher' -or
        (Get-FileHash $target).Hash -cne $sha -or (Test-Path $pending) -or (Test-Path $attempt)){throw 'Online handoff did not complete.'}
@@ -83,7 +83,7 @@ try{
     "PASS older-version test wrapper fetched the live signed receipt and EXE, activated $version and preserved settings"
     $again=Invoke-UpdateStep $target '--update' 'current'
     if($again -notmatch 'Your launcher is up to date' -or $again -match 'Downloading Below Zero Co-op'){throw 'Unexpected repeat download.'}
-    # The 0.12.0 wrapper returns the child's exit code but doesn't pipe
+    # The 0.13.0 wrapper returns the child's exit code but doesn't pipe
     # its output. Check both outcomes against the same installed files.
     [IO.File]::Move($marker,"$keep\control")
     try { $null=Invoke-UpdateStep $old '--check' 'no-forward' 1 }
@@ -92,7 +92,7 @@ try{
     if((Get-FileHash $target).Hash -cne $sha -or (Get-FileHash $marker).Hash -cne (Get-FileHash "$keep\0").Hash){
         throw 'Read-only forwarding changed the active release.'
     }
-    "PASS current launcher skipped the EXE download and original 0.12.0 followed the active release"
+    "PASS current launcher skipped the EXE download and original 0.13.0 followed the active release"
 }finally{
     for($i=0;$i -lt $moved;$i++){[IO.File]::Copy("$keep\$i",$paths[$i],$true)}
     if($moved -eq $paths.Count){

@@ -10,8 +10,8 @@ using System.Collections.Generic;
 internal static class StartupUpdates
 {
     const BindingFlags Internal=BindingFlags.Static|BindingFlags.NonPublic;
-    const string Releases="https://github.com/Lenalein2001/BelowZeroCoop-Releases/releases/";
-    const string Latest="https://raw.githubusercontent.com/Lenalein2001/BelowZeroCoop-Releases/main/BelowZeroCoop.receipt";
+    const string Releases="https://github.com/Lenalein2001/BelowZeroCoop/releases/";
+    const string Latest="https://raw.githubusercontent.com/Lenalein2001/BelowZeroCoop/main/BelowZeroCoop.receipt";
     static int checks, calls;
     static MethodInfo check;
     static byte[] image, receipt, prior;
@@ -107,7 +107,7 @@ internal static class StartupUpdates
                 "https://release-assets.githubusercontent.com/github-production-release-asset/1?download=1",
                 "https://objects.githubusercontent.com/asset"})
                 Require(Allowed(allowed,address),"trusted route");
-            foreach(string address in new[]{"http://github.com/Lenalein2001/BelowZeroCoop-Releases/releases/",
+            foreach(string address in new[]{"http://github.com/Lenalein2001/BelowZeroCoop/releases/",
                 "https://github.com/other/releases/download/v1/bad.exe","https://release-assets.githubusercontent.com.wrong.invalid/a",
                 "https://user@release-assets.githubusercontent.com/a","https://127.0.0.1/","file:///C:/bad",
                 "https://objects.githubusercontent.com:8080/a",Releases+"../issues","https://github.com.evil.invalid/",

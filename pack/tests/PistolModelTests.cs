@@ -41,9 +41,8 @@ internal static partial class Integration
             PistolSight.Lines("Big",100,null,null,-1)[2]=="","sight charging and target clear");
         var grip = origin + new Vector3(0, .2323f, -.09578f);
         Check((grip - new Vector3(.00645f, .098f, -.09f)).magnitude < .00001f, "donor wrist centre");
-        var muzzle = new Vector3(origin.y, origin.z, origin.x) + PistolModel.BindOffset;
-        Check((muzzle - new Vector3(-.2950452f, -.04175257f, .00479346f)).magnitude < .00001f,
-            "donor beam socket");
+        Check((PistolModel.Muzzle - new Vector3(-.0903f,.1232f,-.1054f)).magnitude < .0002f &&
+            PistolModel.ArmPose == TechType.PropulsionCannon, "one-handed emitter and two-handed fallback");
         var mesh = PistolModel.Read();
         Check(mesh.Points.Length > 0 && mesh.Points.Length == mesh.Normals.Length &&
             mesh.Faces.Length == 6 && mesh.Faces.Sum(f => f.Length) < 90000, "pistol render budget");

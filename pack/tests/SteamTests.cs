@@ -18,6 +18,7 @@ internal static partial class Integration
         internal uint Current=100;
         internal bool CanPublish=true, FailedSend;
         public bool IsFriend(ulong id) => Friends.Contains(id);
+        public bool HasPresence(string value) => Advertised==value;
         public uint Listen() { Listens++; return 17; }
         public void StopListening(uint value) => Check(value==17,"close existing listener");
         public uint Dial(ulong id) { Connections++; return ++Current; }
@@ -85,10 +86,89 @@ internal static partial class Integration
         catch(IOException) { Check(true,"modified launcher blocked before restart"); }
     }
 
+    private static void SteamLauncherPins(ulong host,ulong friend,string code)
+    {
+        foreach(string variant in new[]{"match","different","missing","invalid","legacy"})
+        {
+            string dir=Path.Combine(Scratch,"steam-pins",variant);
+            string source=Path.Combine(dir,"host");
+            string destination=Path.Combine(dir,"guest");
+            string pin=new string('A',64);
+            Directory.CreateDirectory(Path.Combine(source,"Sync"));
+            Directory.CreateDirectory(Path.Combine(destination,"Sync"));
+            File.WriteAllText(Path.Combine(source,"Sync","Launcher.sha256"),pin);
+            if(variant!="missing")
+                File.WriteAllText(Path.Combine(destination,"Sync","Launcher.sha256"),
+                    variant=="different"?new string('B',64):variant=="invalid"?"bad":pin);
+            var a=new FriendLink();
+            var b=new FriendLink();
+            a.Other=b; b.Other=a;
+            a.Friends.Add(friend); b.Friends.Add(host);
+            var notices=new List<string>();
+            int joins=0;
+            using var owner=new SteamSessions(a,host,_=>{},(_,_,_)=>throw new Exception("host joined"),source);
+            using var guest=new SteamSessions(b,friend,notices.Add,(_,received,_)=>{
+                Check(received==code,"matching launcher lobby");
+                joins++;
+            },variant=="legacy"?null:destination);
+            owner.Tick(1,code,false,true);
+            Check(SteamTarget.Parse(a.Advertised,out var target),"pin test presence");
+            guest.Request(target,host,2,false);
+            guest.Tick(2,null,true,false);
+            owner.Incoming(17,4,friend,2);
+            owner.Connected(4,friend);
+            guest.Connected(b.Current,host);
+            guest.Tick(3,null,true,false);
+            owner.Tick(4,code,false,true);
+            bool match=variant=="match";
+            Check(b.Inbox.Single().Length== (match?SteamSessions.ResponseLength:SteamSessions.RequestLength),
+                "only matching launchers receive lobby details "+variant);
+            guest.Tick(5,null,true,false);
+            Check(!guest.Connecting && joins==(match?1:0) && guest.Accepted.Account==(match?host:0UL) &&
+                (match || notices.Any(s=>s.Contains("same Below Zero Co-op launcher"))),"launcher comparison "+variant);
+        }
+    }
+
+    private static void MenuTests()
+    {
+        string root=Path.Combine(Scratch,"start-menu");
+        long now=DateTime.UtcNow.Ticks;
+        var ticks=now.ToString(System.Globalization.CultureInfo.InvariantCulture);
+        foreach (var role in new[]{LaunchMenu.Multiplayer,LaunchMenu.Host,LaunchMenu.Friends})
+        {
+            LaunchMenu.Set(root,role);
+            Check(LaunchMenu.Take(root)==role && LaunchMenu.Take(root)==null,"menu selection consumed once");
+            Check(LaunchMenu.Parse(role+"|"+ticks,now+TimeSpan.TicksPerSecond*90)==null &&
+                LaunchMenu.Parse(role+"|"+ticks,now-1)==null,"expired and future menu selection");
+        }
+        foreach(string value in new[]{"","friends|0","game|"+ticks,"host|"+ticks+"|save","friends|"+ticks+"\n",
+            "multiplayer|"+ticks+"|guest","multiplayer|"+ticks+"|host","multiplayer|"+ticks+"|code"})
+            Check(LaunchMenu.Parse(value,now)==null,"reject invalid menu selection");
+        LaunchMenu.Set(root,LaunchMenu.Host);
+        LaunchMenu.Set(root,null);
+        Check(LaunchMenu.Take(root)==null,"normal startup clears the menu");
+        Check(SteamMenu.Pages(0)==1 && SteamMenu.Pages(3)==1 && SteamMenu.Pages(4)==2 &&
+            SteamMenu.Pages(19)==7,"friend picker pagination");
+        Check(SteamMenu.ValidPage(1,4)==1 && SteamMenu.ValidPage(1,3)==0 &&
+            SteamMenu.ValidPage(-1,5)==0 && SteamMenu.ValidPage(8,0)==0,"page resets when friends leave");
+        for(int i=0;i<3;i++)
+        {
+            var row=SteamMenu.FriendSlot(i);
+            Check(row.xMin>=13 && row.xMax<=387 && row.yMin>=144 && row.yMax<=308 &&
+                row.height>=44 && (i==0 || SteamMenu.FriendSlot(i-1).yMax<row.yMin),
+                "friend fits the visible list and leaves host and code actions clear");
+        }
+        Check(SteamMenu.FriendName(null)=="Steam friend" && SteamMenu.FriendName("\u202E   \t")=="Steam friend" &&
+            SteamMenu.FriendName("Foo\n  Bar")=="Foo Bar" && !SteamMenu.FriendName("<b>test</b>").Contains("<") &&
+            SteamMenu.FriendName(new string('F',25)).EndsWith("…"),"friend name fits one plain label");
+    }
+
     private static void SteamTests()
     {
+        MenuTests();
         const ulong host=76561198000000001, friend=host+1, other=host+2;
         const string example="Bx1PZ9";
+        SteamLauncherPins(host,friend,example);
         var token=new SteamTarget(host,Guid.NewGuid());
         Check(SteamTarget.Parse(token.Argument,out var parsed) && parsed.Account==host && parsed.Session==token.Session,
             "Steam launch text round trip");
@@ -101,6 +181,11 @@ internal static partial class Integration
         foreach(var bad in new[]{null,"","12345"," abc12","abc12?","1234567","abcd\n0","ABCé12"})
             Check(!SteamSessions.ValidCode(bad),"invalid lobby code");
         Check(SteamSessions.ValidCode(example),"mixed-case lobby");
+        Check(SteamGateway.MayWrite(token.Argument,null,host) && !SteamGateway.MayWrite(token.Argument,null,friend) &&
+            !SteamGateway.MayWrite("another application",null,host),"reclaim only our own stale join field");
+        Check(SteamGateway.FriendTarget(host,"unrelated",token.Argument,out var fallback) &&
+            fallback.Session==token.Session && !SteamGateway.FriendTarget(friend,token.Argument,null,out _),
+            "in-game friend fallback still requires the matching Steam identity");
         Check(GameRichPresenceJoinRequested_t.k_iCallback==337 && SteamGateway.Port<1000 &&
             typeof(SteamFriends).Assembly.GetName().Name=="com.rlabrecque.steamworks.net","installed Steam wrapper");
         Check(SteamJoin.CanOffer(true,true,true,false,1,8,Rules.Default),"host can publish");
@@ -142,6 +227,9 @@ internal static partial class Integration
         owner.Tick(12,example,false,true);
         Check(owner.Listening && a.Listens==1 && SteamTarget.Parse(a.Advertised,out _),"ready and retry");
         var text=a.Advertised;
+        a.Advertised="";
+        owner.Tick(17,"  "+example+" ",false,true);
+        Check(a.Advertised==text && a.Listens==1,"lost Steam presence returns on the same socket and session");
         Check(!text.Contains(example) && !text.Contains("127.0.0.1") && text.Length<256,"no invite or address in presence");
         SteamTarget.Parse(text,out var target);
         owner.Tick(13,example,false,true);
@@ -153,6 +241,11 @@ internal static partial class Integration
         guest.Request(target,host,13,true);
         guest.Request(new SteamTarget(friend,Guid.NewGuid()),0,13,false);
         Check(!guest.Connecting,"mismatch, self and busy rejected");
+        guest.Request(target,0,13,false);
+        Check(guest.CanCancel,"cancel while waiting for NetBird");
+        guest.CancelGuest();
+        guest.Tick(13.5,null,true,false);
+        Check(!guest.Connecting && !guest.CanCancel && b.Connections==0,"cancel does not dial later");
         guest.Request(target,0,14,false);
         guest.Tick(15,null,false,false);
         Check(guest.Connecting && b.Connections==0,"wait for menu");

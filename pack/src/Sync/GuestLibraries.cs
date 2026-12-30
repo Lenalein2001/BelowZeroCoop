@@ -100,14 +100,15 @@ internal static class GuestLibraries
         throw new InvalidDataException("GitHub returned an unexpected download.");
     }
 
-    private static void PrepareGroup(string destination, string game, Pin archive, string prefix, params Pin[] files)
+    private static void PrepareGroup(string destination, string game, string cache, Pin archive, string prefix, params Pin[] files)
     {
         ZipArchive zip = null;
         try
         {
             foreach (var file in files)
             {
-                var bytes = file.Local(Path.Combine(game, "BepInEx.solo")) ?? file.Local(Path.Combine(game, "BepInEx"));
+                var bytes = (cache==null?null:file.Local(cache)) ??
+                    file.Local(Path.Combine(game, "BepInEx.solo")) ?? file.Local(Path.Combine(game, "BepInEx"));
                 if (bytes == null)
                 {
                     zip ??= new ZipArchive(new MemoryStream(Download(archive), false), ZipArchiveMode.Read);
@@ -125,10 +126,10 @@ internal static class GuestLibraries
     private static InvalidDataException Invalid(Pin file) =>
         new InvalidDataException(Path.GetFileName(file.Path) + " is missing or doesn't match the approved version.");
 
-    internal static void Prepare(string destination, string game, bool nautilus)
+    internal static void Prepare(string destination, string game, bool nautilus,string cache=null)
     {
-        PrepareGroup(destination, game, Pack, "BepInEx/", Core);
-        if (nautilus) PrepareGroup(destination, game, Nautilus, "", Plugin);
+        PrepareGroup(destination, game, cache, Pack, "BepInEx/", Core);
+        if (nautilus) PrepareGroup(destination, game, cache, Nautilus, "", Plugin);
         Verify(destination, nautilus);
     }
 

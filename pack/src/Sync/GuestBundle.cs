@@ -204,9 +204,17 @@ internal sealed class GuestBundle
         }
         Directory.CreateDirectory(Path.GetDirectoryName(path));
         string part=Path.Combine(Path.GetDirectoryName(path),Guid.NewGuid().ToString("N")+".tmp");
-        using(var file=new FileStream(part,FileMode.CreateNew,FileAccess.Write,FileShare.None))
-            file.Write(content,0,content.Length);
-        try { File.Move(part,path); }
-        finally { if (File.Exists(part)) File.Delete(part); }
+        bool created=false;
+        try
+        {
+            using(var file=new FileStream(part,FileMode.CreateNew,FileAccess.Write,FileShare.None))
+            {
+                created=true;
+                file.Write(content,0,content.Length);
+                file.Flush(true);
+            }
+            File.Move(part,path);
+        }
+        finally { if (created && File.Exists(part)) File.Delete(part); }
     }
 }

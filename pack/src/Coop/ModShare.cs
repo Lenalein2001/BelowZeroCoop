@@ -27,6 +27,7 @@ internal static class ModShare
         internal long Deadline;
         internal byte[] Bytes, Id;
         internal bool Bootstrap, Steam;
+        internal GuestDownload Question;
         internal SteamReturn Rejoin;
         internal int Progress;
     }
@@ -38,17 +39,21 @@ internal static class ModShare
     private static GuestOffer guestPack;
     private static long Now=>Stopwatch.GetTimestamp();
     private static long Timeout=>Now+Stopwatch.Frequency*20;
+    private static long OfferTimeout=>Now+Stopwatch.Frequency*45;
     internal static byte[] Id { get; private set; }=new byte[32];
     internal static byte[] LocalArtworkId { get; private set; }
     internal static byte[] Pistol { get; private set; }
+    internal static IconApproval Icons { get; private set; }
 
     internal static string Prepare(string root,string game=null)
     {
         published=null;
         guestPack=null;
         Pistol=null;
+        Icons=null;
         LocalArtworkId=null;
         Id=new byte[32];
+        VortexPolicy.Bind(null);
         storage=root;
         if(GuestOffer.Shared(root))
         {
@@ -62,11 +67,10 @@ internal static class ModShare
             Pistol=ModSet.FindPistol(root,game,true,out _) ??
                 throw new InvalidDataException("Missing the approved Tech Pistol artwork. Close the game and run Open BZ MP.");
         Id=id;
-        bool approved=set!=null && ModSet.Approved(root,"Share.txt",set.Digest);
-        // The standard set contains only the launcher's exact readout library
-        // and a fixed artwork identifier. Never extend this to extra files.
-        published=set!=null && (approved || GuestOffer.Shared(root) &&
-            ModSet.Approved(root,"Standard.txt",set.Digest)) ? set : null;
+        if(set!=null && ModSet.Approved(root,"Current.txt",set.Digest))
+            VortexPolicy.Bind(set);
+        bool approved=AutoShare.Enabled(root,set);
+        published=approved ? set : null;
         // A guest ZIP can require the verified original even when the host
         // isn't serving files. Only accept that exact extension of our own
         // profile, never a different plugin or the reverse downgrade.
@@ -77,6 +81,9 @@ internal static class ModShare
             LocalArtworkId=set.IncludePistol().Id;
         if (approved)
         {
+            try { Icons=AutoShare.Artwork(root,game,set); }
+            catch(IOException) { Notices.Enqueue("Couldn't verify the original icons. Review sharing in Mods."); }
+            catch(UnauthorizedAccessException) { Notices.Enqueue("Couldn't read the original icons. Check file access."); }
             try { guestPack=GuestOffer.Active(root,published); }
             catch(Exception e) { Notices.Enqueue("Guest setup unavailable. "+e.Message); }
         }
@@ -132,7 +139,7 @@ internal static class ModShare
             if(!ReferenceEquals(peer.NetManager,host.GetNetworkServer())) { peer.Disconnect(); return true; }
             var bytes=bootstrap ? guestPack.Bytes : published.Bytes;
             var digest=bootstrap ? guestPack.Id : published.Id;
-            uploads[peer]=new Transfer{Peer=peer,Nonce=id,Deadline=Timeout,Bytes=bytes,Bootstrap=bootstrap};
+            uploads[peer]=new Transfer{Peer=peer,Nonce=id,Deadline=bootstrap?Timeout:OfferTimeout,Bytes=bytes,Bootstrap=bootstrap};
             peer.Send(Frame(bootstrap?GuestOffer.Offer:Offer,id,bytes.Length,digest,0,32),0,DeliveryMethod.ReliableOrdered);
             Notices.Enqueue(bootstrap?"Sending the approved guest pack.":"Sending the approved mod profile to a guest.");
             return true;
@@ -175,14 +182,17 @@ internal static class ModShare
                     Notices.Enqueue("This download doesn't match your Steam friend's mods. Try Join Game again.");
                     return true;
                 }
-                incoming=new Transfer{Peer=peer,Nonce=nonce,Deadline=Timeout,Id=id,Bytes=new byte[size],
-                    Steam=guest.SteamProfile!=null,Rejoin=guest.Rejoin};
-                Notices.Enqueue("Downloading your host's mods…");
+                // Only retain the 32-byte digest and the bounded size until the
+                // player accepts. Never call Unity from LiteNetLib's callback.
+                incoming=new Transfer{Peer=peer,Nonce=nonce,Deadline=Now+Stopwatch.Frequency*40,Id=id,
+                    Steam=guest.SteamProfile!=null,Rejoin=guest.Rejoin,Question=new GuestDownload(peer,size)};
+                return true;
             }
             else
             {
                 var rx=incoming;
                 if(rx==null || !ReferenceEquals(rx.Peer,peer) || rx.Nonce!=nonce) return false;
+                if(rx.Bytes==null)return true;
                 int count=Math.Min(Chunk,rx.Bytes.Length-rx.Offset);
                 if(count<=0 || reader.AvailableBytes!=Header+count || !HeaderMatches(reader,Block,nonce,out int offset) ||
                     offset!=rx.Offset || rx.Deadline<Now) return true;
@@ -206,6 +216,38 @@ internal static class ModShare
         }
     }
 
+    internal static GuestDownload PendingQuestion
+    {
+        get { lock(Gate)return incoming?.Question; }
+    }
+
+    internal static void Answer(GuestDownload question,bool accept)
+    {
+        if(question==null)return;
+        lock(Gate)
+        {
+            var rx=incoming;
+            if(!ReferenceEquals(rx?.Question,question))return;
+            var peer=rx.Peer;
+            if(accept && Now<rx.Deadline && peer.ConnectionState==ConnectionState.Connected &&
+                ReferenceEquals(peer.NetManager,Subnautica.Client.Core.NetworkClient.Client) &&
+                ReferenceEquals(peer,peer.NetManager.FirstPeer))
+            {
+                rx.Question=null;
+                rx.Bytes=new byte[question.Size];
+                rx.Deadline=Timeout;
+                peer.Send(Frame(Request,rx.Nonce,0),0,DeliveryMethod.ReliableOrdered);
+                Notices.Enqueue("Downloading your host's mods…");
+                return;
+            }
+            incoming=null;
+        }
+        // Disconnect outside Gate because the network library can synchronously
+        // dispatch ClientLeft, which acquires the transport lock first.
+        question.Peer.Disconnect();
+        Notices.Enqueue(accept?"The offer expired. Join again to retry.":"Download declined. Your mods are unchanged.");
+    }
+
     private static void Finish(Transfer rx,string root)
     {
         try
@@ -225,7 +267,7 @@ internal static class ModShare
                 SteamJoin.OfferReturn(rx.Rejoin,trusted);
             else Notices.Enqueue(trusted
                 ? "Mods downloaded. Close the game and choose Join Game again in Steam."
-                : "Mods downloaded. Close the game and open Below Zero Co-op to review them.");
+                : "Close the game and open Below Zero Co-op. Choose Mods > Review download, then restart and rejoin.");
         }
         catch(Exception) { Notices.Enqueue("Mod transfer failed. Check the host's profile and reconnect."); }
         finally
@@ -276,9 +318,11 @@ internal static class ModShare
             if(incoming!=null && (incoming.Deadline<time || incoming.Peer.ConnectionState!=ConnectionState.Connected))
             {
                 var peer=incoming.Peer;
+                bool waiting=incoming.Question!=null;
                 incoming=null;
                 (expired??=new List<NetPeer>()).Add(peer);
-                Notices.Enqueue("Mod download stopped. Reconnect to try again.");
+                Notices.Enqueue(waiting?"The mod offer expired. Join again to try again.":
+                    "Mod download stopped. Reconnect to try again.");
             }
         }
         // A synchronous disconnect can call back into Transport.

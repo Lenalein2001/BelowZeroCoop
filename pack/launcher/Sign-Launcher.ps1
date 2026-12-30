@@ -20,9 +20,26 @@ try {
             [Convert]::ToBase64String($parameters.Exponent) -cne 'AQAB' -or $key.ExportPolicy -ne 0 -or $key.IsMachineKey) {
             throw 'The Windows signing key does not match this launcher.'
         }
-        $stream=[IO.File]::Open($Path,[IO.FileMode]::Open,[IO.FileAccess]::ReadWrite,[IO.FileShare]::None)
+        # A freshly compiled EXE may briefly be held open by Windows. Only
+        # retry acquisition. Never retry a write that may already have run.
+        for($attempt=0;;$attempt++){
+            try{
+                $stream=[IO.File]::Open($Path,[IO.FileMode]::Open,[IO.FileAccess]::ReadWrite,[IO.FileShare]::None)
+                break
+            }catch{
+                $cause=$_.Exception.GetBaseException()
+                if($attempt -ge 20 -or $cause -isnot [IO.IOException] -or ($cause.HResult -band 65535) -notin 32,33){throw}
+                Start-Sleep -Milliseconds 250
+            }
+        }
         try {
             if ($stream.Length -lt 4096 -or $stream.Length+440 -gt 32MB){throw 'Unexpected launcher size.'}
+            $stream.Position=$stream.Length-440
+            $prefix=[byte[]]::new(16)
+            if($stream.Read($prefix,0,16) -ne 16 -or [Text.Encoding]::ASCII.GetString($prefix) -ceq 'BZCoopLauncher01'){
+                throw 'Expected an unsigned launcher. Build a fresh EXE.'
+            }
+            $stream.Position=0
             $sha=[Security.Cryptography.SHA256]::Create()
             try { $digest=$sha.ComputeHash($stream) } finally { $sha.Dispose() }
             [byte[]]$statement=[Text.Encoding]::ASCII.GetBytes('BZCoopLauncher01')+[BitConverter]::GetBytes($number)+[BitConverter]::GetBytes([int]$stream.Length)+$digest

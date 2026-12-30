@@ -8,8 +8,8 @@ internal static partial class Integration
 {
     // The Windows CLR cannot bind Unity's native ECalls. Give these imports
     // throwing bodies in memory so Harmony can inspect the unmodified managed
-    // callers. Mono eagerly initializes ShaderPropertyID and Creature. Only
-    // these two engine name lookups need local IDs for the offline loader.
+    // callers. Mono eagerly initializes ShaderPropertyID, Creature and
+    // LayerID while binding patches, before there's a Unity player.
     private static Assembly EngineStub(string path)
     {
         using var resolver = new DefaultAssemblyResolver();
@@ -31,6 +31,14 @@ internal static partial class Integration
                 // No profiler is attached to the standalone test runtime.
                 il.Emit(OpCodes.Ldc_I4_0);
                 il.Emit(OpCodes.Conv_I);
+                il.Emit(OpCodes.Ret);
+                continue;
+            }
+            if (method.FullName == "System.Int32 UnityEngine.LayerMask::NameToLayer(System.String)")
+            {
+                // This fixture has no physics scene. Use Unity's missing-layer
+                // result for class initialization, never for gameplay tests.
+                il.Emit(OpCodes.Ldc_I4_M1);
                 il.Emit(OpCodes.Ret);
                 continue;
             }

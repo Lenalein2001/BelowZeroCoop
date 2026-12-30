@@ -18,8 +18,41 @@ internal static partial class Integration
     private static void CustomTests()
     {
         var rules=Rules.Default;
+        var face=LockerProfile.New(Workshop.Unloader);
+        var sorter=LockerProfile.New(Workshop.Sorter);
+        Check(LockerDisplay.DoorColor(sorter)=="FF0000" && LockerDisplay.DoorColor(face)=="0000FF" &&
+            LockerDisplay.DoorColor(LockerProfile.New(Workshop.Target))=="4D4D4D" &&
+            LockerDisplay.DoorColor(LockerProfile.New(Workshop.StandingTarget))=="4D4D4D",
+            "original role colours on fresh profiles");
+        var customPaint=LockerProfile.New(Workshop.StandingSorter);
+        customPaint.Colors[4]="12EDBA";
+        Check(LockerDisplay.DoorColor(LockerProfile.Decode(customPaint.Encode()))=="12EDBA",
+            "custom door finish overrides role colour after reload");
+        Check(LockerDisplay.Summary(sorter,"Ready",0)=="Ready to sort" &&
+            LockerDisplay.Summary(sorter,"Ready",5)=="Unsorted items: 5" &&
+            LockerDisplay.Summary(face,"Paused",1)=="Paused   1 item" &&
+            LockerDisplay.Summary(LockerProfile.New(Workshop.Target),"Ready",2)=="Ready   2 items",
+            "sort queue wording only on active intakes");
+        string savedFace=face.Encode();
+        Check(LockerEditor.Swatch(face,4)=="0000FF" && LockerEditor.Swatch(face,1)==face.Colors[1] &&
+            LockerEditor.Swatch(customPaint,4)=="12EDBA" && LockerEditor.Swatch(sorter,4)=="FF0000" &&
+            LockerEditor.Swatch(LockerProfile.New(Workshop.StandingTarget),4)=="4D4D4D" && savedFace==face.Encode(),
+            "editor swatches match the door without rewriting saved colors");
+        Check(LockerDisplay.State(face,rules,4,80)=="Ready" &&
+            LockerDisplay.State(face,rules.With(Key.RouteCargo,0),4,80)=="Store here" &&
+            LockerDisplay.State(face,rules,80,80)=="Full","display follows space and cargo routing");
+        Check(LockerDisplay.State(face,rules.With(Key.Unload,0),4,80)=="Paused" &&
+            LockerDisplay.State(face,rules.With(Key.AutoSort,0),4,80)=="Paused" && face.Encode()==savedFace,
+            "live host rules pause the display without changing saved metadata");
+        face.Private=true;
+        Check(LockerDisplay.State(face,rules,80,80)=="Private","privacy takes priority over full");
+        var receiver=LockerProfile.New(Workshop.StandingTarget);
+        receiver.Filters.Clear();
+        Check(LockerDisplay.State(receiver,rules,0,80)=="No filters","empty filter warning");
+        receiver.Enabled=false;
+        Check(LockerDisplay.State(receiver,rules,0,80)=="Paused","disabled receiver");
         Check(rules[Key.Unload]==1 && rules[Key.LockerEdits]==0 && rules[Key.LockerDisplay]==3 &&
-            rules[Key.ShowAllFilters]==1 && Wire.Schema==9,"safe synchronized defaults");
+            rules[Key.ShowAllFilters]==1 && Wire.Schema==14,"safe synchronized defaults");
         Check(!Workshop.Unlocked(Workshop.Lookup(Workshop.Unloader),rules.With(Key.Unload,0),_=>true),"unloader is gated");
         var customized=rules.With(Key.WallColumns,5).With(Key.WallRows,6).With(Key.SorterRows,7)
             .With(Key.StandingColumns,6).With(Key.StandingRows,8).With(Key.SorterStart,1);

@@ -22,6 +22,13 @@ internal static partial class Integration
     // Install the assembly resolver before the harness first needs LiteNetLib.
     private static readonly HashSet<object> aimRequests=new();
     private static int receivedMode=-1;
+    private static readonly List<(uint Id, byte Owner, byte Action, float Z)> seenPlasma=new();
+    private static bool CapturePlasma(PlasmaEvent message, object session)
+    {
+        if (session != null && ReferenceEquals(session,Transport.PlasmaSession))
+            seenPlasma.Add((message.Id,message.Owner,message.Action,message.Point.z));
+        return false;
+    }
 
     private static bool CaptureShot(AuthorizationProfile profile,byte[] payload)
     {
@@ -54,6 +61,8 @@ internal static partial class Integration
         harmony.CreateClassProcessor(typeof(Transport)).Patch();
         harmony.Patch(AccessTools.Method(typeof(TechPistol),role==0 ? "Receive":"ReceiveScale"),
             prefix:new HarmonyMethod(typeof(Integration),role==0 ? nameof(CaptureShot):nameof(CaptureResize)));
+        if(role!=0) harmony.Patch(AccessTools.Method(typeof(TechPistol),"PresentPlasma"),
+            prefix:new HarmonyMethod(typeof(Integration),nameof(CapturePlasma)));
         RunCluster(role,withPlugins);
     }
 
@@ -63,6 +72,26 @@ internal static partial class Integration
         string folder = role == 0 ? Path.Combine(Environment.GetEnvironmentVariable("BZ_TEST_SCRATCH"),
             "cluster", Guid.NewGuid().ToString("N")) : Environment.GetEnvironmentVariable("BZ_TEST_POOL");
         Directory.CreateDirectory(folder);
+        bool icons=!withPlugins && Environment.GetEnvironmentVariable("BZ_TEST_CLUSTER_ICONS")=="1";
+        if(icons)
+        {
+            string game=role==0?Environment.GetEnvironmentVariable("BZ_MONITOR_TEST_GAME"):null;
+            string root=Path.Combine(folder,"pc"+role,"BepInEx");
+            string plugins=Path.Combine(root,"plugins");
+            Directory.CreateDirectory(plugins);
+            var profile=ModSet.Capture(plugins).WithFiles(new Dictionary<string,byte[]>{
+                [VortexPolicy.Path]=VortexPolicy.Encode(new[]{"ResourceMonitor"})});
+            profile.Select(root);
+            if(role==0)
+            {
+                var art=IconApproval.Review(root,game,profile);
+                Check(art.Count==6,"six host originals for cluster");
+                File.WriteAllText(Path.Combine(root,"Sync","Share.txt"),profile.Digest);
+                File.WriteAllText(Path.Combine(root,"Sync",IconApproval.Pointer),art.Pin);
+            }
+            ModShare.Prepare(root,game);
+            Check((ModShare.Icons!=null)==(role==0),"only the host has approved local files");
+        }
         string config = Path.Combine(folder, role + ".cfg");
         AccessTools.Field(typeof(Runtime), "ConfigPath").SetValue(null, config);
         var load = AccessTools.Method(typeof(Runtime), "Load");
@@ -98,6 +127,7 @@ internal static partial class Integration
             {
                 net.FirstPeer.Disconnect();
                 Await(() => Transport.Remote == null && net.ConnectedPeersCount == 0, "guest clear on leave");
+                if(icons)Check(Transport.IconSession==null,"clear partial and completed guest art");
                 Transport.Tick();
                 if (withPlugins)
                     Check((int)Value("Capacity") == 11 + role && (bool)Option("Lights") && (int)Option("Radius") == 10 && Clock(),
@@ -107,7 +137,14 @@ internal static partial class Integration
             {
                 Await(() => Runtime.Current?.Serialize() == rules.Serialize(), "rules " + stage);
                 Check(Runtime.Current[Key.SteamJoin]==(stage=="changed"?0:1),"Steam joining setting " + stage);
+                int enabled = stage == "changed" ? 0 : 1;
+                Check(Runtime.Current[Key.Unload] == enabled && Runtime.Current[Key.RouteCargo] == enabled &&
+                    Runtime.Current[Key.SortDelay] == rules[Key.SortDelay], "live unloading rules " + stage);
+                Runtime.Change(Key.Unload, 1 - enabled);
+                Runtime.Change(Key.RouteCargo, 1 - enabled);
                 Runtime.Change(Key.Drive2, 250);
+                Runtime.Change(Key.PistolPower, rules[Key.PistolPower] == 50 ? 60 : 50);
+                Runtime.Change(Key.PistolBlast, rules[Key.PistolBlast] == 3 ? 5 : 3);
                 Runtime.Change(Key.SteamJoin,1-rules[Key.SteamJoin]);
                 Check(Runtime.Current.Serialize() == rules.Serialize(), "guest menu is read-only");
                 Check(File.ReadAllText(config) == local, "host rules leave guest file unchanged");
@@ -120,6 +157,19 @@ internal static partial class Integration
                     Check((int)Value("Capacity") == wanted, "guest plugin edit rejected");
                     Check(File.ReadAllText(managedConfig).Contains("Capacity = " + (11+role)), "guest plugin file unchanged");
                 }
+                if(icons && stage=="joined")
+                {
+                    Await(()=>Transport.Icon("BZStandingSorter")!=null,"initial sorter on each guest");
+                    var invalid=new byte[40];
+                    Wire.Prefix(invalid,IconStream.Kind,Guid.NewGuid());
+                    net.FirstPeer.Send(invalid,0,DeliveryMethod.ReliableOrdered);
+                }
+                if(icons && stage=="final")
+                {
+                    Await(()=>Transport.Icon("BZResourceMonitorLarge")!=null,"last monitor arrived");
+                    Check(WorkshopArt.Names.All(name=>WorkshopArt.Verified(name,WorkshopIcons.Resolve(name,null,null))) &&
+                        Runtime.Current.Serialize()==rules.Serialize(),"all original images and latest host settings together");
+                }
                 Mark(stage);
             }
             try
@@ -128,12 +178,20 @@ internal static partial class Integration
                 Connect();
                 Expect(first, "joined");
                 net.FirstPeer.Send(Wire.Snapshot(Guid.NewGuid(), 999, third), 0, DeliveryMethod.ReliableOrdered);
+                var active=(GuestState)Transport.PlasmaSession;
+                net.FirstPeer.Send(PlasmaEvent.End(78,1,true,UnityEngine.Vector3.forward).Frame(active.Nonce),
+                    0,DeliveryMethod.ReliableOrdered);
                 Await(()=>File.Exists(Marker("fire",0)),"host ready to receive aim");
                 var shot=new byte[13];
                 shot[0]=TechPistol.Laser;
                 BitConverter.GetBytes(1f).CopyTo(shot,9);
                 Check(Transport.SendPistol(shot),"guest submits aim");
                 Await(()=>receivedMode==TechPistol.Big,"host broadcasts resize");
+                Await(()=>seenPlasma.Count==2,"host launch and impact");
+                Check(seenPlasma[0].Action==PlasmaEvent.Launch && seenPlasma[0].Id==21 &&
+                    seenPlasma[1].Id==21 && seenPlasma[1].Action==PlasmaEvent.Contact &&
+                    seenPlasma[1].Z==14 && seenPlasma[0].Owner==seenPlasma[1].Owner,
+                    "guest only receives paired host plasma frames");
                 Mark("hit");
                 Await(()=>receivedMode==0,"host resets size");
                 Mark("clear");
@@ -147,6 +205,7 @@ internal static partial class Integration
                     Connect();
                 }
                 Expect(third, "final");
+                Check(seenPlasma.Count==2, "no replay of a finished shot on reconnect");
                 Await(()=>receivedMode==TechPistol.Small,"resize available on rejoin");
                 Mark("seen");
                 Await(() => File.Exists(Marker("close",0)), "host release");
@@ -196,8 +255,10 @@ internal static partial class Integration
             int prior=Transport.Playing;
             Call("First", profile);
             Check(Transport.Playing==prior,"loading profile excluded from resources");
+            Check(!Transport.ShooterConnected(profile),"loading shooter cannot own a ball");
             profile.IsFullConnected=true;
             Check(Transport.Playing==prior+1,"full player counted once");
+            Check(Transport.ShooterConnected(profile),"host recognizes a connected owner");
         }
         void Reload(Rules rules, int delta)
         {
@@ -218,14 +279,22 @@ internal static partial class Integration
                     UseShellExecute = false, CreateNoWindow = true, WorkingDirectory = folder,
                     RedirectStandardOutput = true, RedirectStandardError = true };
                 child.EnvironmentVariables["BZ_TEST_POOL"] = folder;
+                if(icons)
+                {
+                    child.EnvironmentVariables.Remove("BZ_MONITOR_TEST_GAME");
+                    child.EnvironmentVariables.Remove("BZ_LOCAL_PISTOL_BUNDLE");
+                }
                 child.EnvironmentVariables["BZ_TEST_PORT"] = net.LocalPort.ToString();
                 children.Add(Process.Start(child));
             }
             AuthorizeNext();
             AuthorizeNext();
-            Await(() => Both("joined") && Volatile.Read(ref rejected) == 2, "both clients joined, two writes rejected");
+            Await(() => Both("joined") && Volatile.Read(ref rejected) == (icons?6:4), "both guests joined, unauthorized writes and impact reports rejected");
             Mark("fire");
             Await(()=>aimRequests.Count==2,"host receives both authenticated aim requests");
+            Transport.BroadcastPlasma(new PlasmaEvent(21, 1, new PlasmaPath(default,
+                UnityEngine.Vector3.forward*.5f, UnityEngine.Vector3.forward, .75f, 60)));
+            Transport.BroadcastPlasma(PlasmaEvent.End(21, 1, true, UnityEngine.Vector3.forward*14));
             Transport.BroadcastScale(1234,TechPistol.Big);
             Await(()=>Both("hit"),"both guests receive resize");
             Transport.BroadcastScale(1234,0);
@@ -254,6 +323,9 @@ internal static partial class Integration
                 Console.Write(child.StandardOutput.ReadToEnd());
             }
             Await(() => net.ConnectedPeersCount == 0, "host has no stale peers");
+            Console.WriteLine("PASS both guests followed live unloading and cargo routing changes, including reconnect and rejected guest edits");
+            Console.WriteLine("PASS both guests received ordered host plasma launch and collision, guest impacts rejected, no shot replay on reconnect");
+            if(icons)Console.WriteLine("PASS both guests verified all six icons after a live rule change and one reconnect, guest icon and rule writes refused");
         }
         finally
         {

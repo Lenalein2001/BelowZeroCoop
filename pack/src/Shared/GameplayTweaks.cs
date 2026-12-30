@@ -87,18 +87,29 @@ internal static class BuildingTweaks
         internal List<SurfaceType> Surfaces;
     }
 
-    internal static bool Furnishing(TechType type) => Workshop.IsLocker(type) || type is TechType.Locker or TechType.SmallLocker or
+    internal static bool Furnishing(TechType type) =>
+#if COOP
+        MonitorItems.IsScreen(type) ||
+#endif
+        Workshop.IsLocker(type) || type is TechType.Locker or TechType.SmallLocker or
         TechType.Bench or TechType.StarshipChair or TechType.StarshipChair2 or TechType.StarshipChair3 or
         TechType.Sign or TechType.PictureFrame or TechType.SingleWallShelf or TechType.PlanterShelf or
         TechType.BarTable or TechType.LabCounter or TechType.CoffeeVendingMachine or TechType.VendingMachine or
         TechType.BatteryCharger or TechType.PowerCellCharger or TechType.Trashcans or TechType.LabTrashcan;
 
     internal static int Allowed(TechType type, Rules rules) => rules==null || !Furnishing(type) ? 0 :
-        rules[Key.Attach] | (rules[Key.Ceiling]<<1) | (rules[Key.BuildFree]<<2) | (rules[Key.BuildLock]<<3);
+        rules[Key.Attach] | (rules[Key.Ceiling]<<1) | (rules[Key.BuildFree]<<2) | (rules[Key.BuildLock]<<3)
+#if COOP
+        | (VortexPolicy.Available(Key.SnapGrid) ? rules[Key.SnapGrid]<<4 : 0)
+#endif
+        ;
     private static int used;
     private static bool ceiling;
 
     private static bool skipAttach, free, locked, checking;
+#if COOP
+    private static bool skipGrid;
+#endif
     private static Collider hit;
     private static SubRoot room;
     private static Vector3 origin, offset;
@@ -113,6 +124,9 @@ internal static class BuildingTweaks
         room=null;
         permission=null;
         locked=free=skipAttach=checking=false;
+#if COOP
+        skipGrid=false;
+#endif
         used=lockedFlags=0;
     }
 
@@ -129,6 +143,15 @@ internal static class BuildingTweaks
             (Player.main.transform.position-(origin+offset)).sqrMagnitude>___placeMaxDistance*___placeMaxDistance))
             locked=false;
         if(GameInput.IsScanningInput() || Time.timeScale<=0) return;
+#if COOP
+        if((allow&16)!=0 && Input.GetKeyDown(KeyCode.Mouse2))
+        {
+            locked=false;
+            skipGrid=!skipGrid;
+            Notices.Enqueue(skipGrid?"Furniture grid off":"Furniture grid on");
+            return;
+        }
+#endif
         if((allow&1)!=0 && Input.GetKeyDown(KeyCode.T))
         {
             locked=false;
@@ -163,6 +186,17 @@ internal static class BuildingTweaks
         if(Input.GetKeyDown(KeyCode.KeypadDivide)) { offset=Vector3.zero; return; }
         int Axis(KeyCode a,KeyCode b) => (Input.GetKeyDown(a)?1:0)-(Input.GetKeyDown(b)?1:0);
         int x=Axis(KeyCode.Keypad6,KeyCode.Keypad4), z=Axis(KeyCode.Keypad8,KeyCode.Keypad2);
+#if COOP
+        float angle=ExtraIntegration.RotationDegrees((allow&16)!=0,locked,
+            Input.GetKey(KeyCode.LeftControl) || Input.GetKey(KeyCode.RightControl),
+            Input.GetKey(KeyCode.LeftShift) || Input.GetKey(KeyCode.RightShift),x);
+        if(angle!=0)
+        {
+            orientation=Quaternion.AngleAxis(angle,room.transform.up)*orientation;
+            lockedFlags|=16;
+            return;
+        }
+#endif
         int y=Axis(KeyCode.KeypadPlus,KeyCode.KeypadMinus);
         if((x|y|z)==0) return;
         var right=Vector3.ProjectOnPlane(orientation*Vector3.right,Vector3.up).normalized;
@@ -216,7 +250,12 @@ internal static class BuildingTweaks
         hit=null;
         __state=new Placement { Active=true,Original=___allowedOnConstructables,Surfaces=___allowedSurfaceTypes };
         if ((allow&1)!=0 && !skipAttach) ___allowedOnConstructables=true;
-        if(free && (allow&4)!=0 && Player.main && Player.main.GetCurrentSub() && Player.main.GetCurrentSub().isBase)
+        bool freeRequest=free;
+#if COOP
+        if((allow&4)!=0 && VortexPolicy.On(Key.Aeyos) && !GameInput.IsScanningInput() && Input.GetKey(KeyCode.X))
+            freeRequest=true;
+#endif
+        if(freeRequest && (allow&4)!=0 && Player.main && Player.main.GetCurrentSub() && Player.main.GetCurrentSub().isBase)
         {
             used=4;
             ___allowedSurfaceTypes=new List<SurfaceType>{SurfaceType.Wall,SurfaceType.Ground};
@@ -247,6 +286,33 @@ internal static class BuildingTweaks
     }
 
 #if COOP
+    // Apply the preview adjustment before UpdateAllowed checks the occupied
+    // space. Preserve the surface plane, including the offset of a rotated base.
+    internal static Vector3 GridPoint(Vector3 p,Vector3 normal,int cm)
+    {
+        if(cm<5 || cm>50 || cm%5!=0) return p;
+        float Round(float v)=>(float)(Math.Round(v*100d/cm,MidpointRounding.AwayFromZero)*cm/100d);
+        if(Math.Abs(normal.y)>.999f) return new Vector3(Round(p.x),p.y,Round(p.z));
+        if(Math.Abs(normal.x)>.999f) return new Vector3(p.x,Round(p.y),Round(p.z));
+        if(Math.Abs(normal.z)>.999f) return new Vector3(Round(p.x),Round(p.y),p.z);
+        return p;
+    }
+
+    [HarmonyPostfix,HarmonyPatch(typeof(Builder),"SetPlaceOnSurface")]
+    private static void Align(RaycastHit __0,ref Vector3 __1)
+    {
+        if(!checking || skipGrid || locked || !VortexPolicy.On(Key.SnapGrid) ||
+            !Furnishing(Builder.lastTechType) || !Player.main || !__0.collider)return;
+        var root=Player.main.GetCurrentSub();
+        if(!root || !root.isBase || __0.collider.GetComponentInParent<SubRoot>()!=root)return;
+        var tr=root.transform;
+        var point=tr.InverseTransformPoint(__1);
+        var snapped=GridPoint(point,tr.InverseTransformDirection(__0.normal),Runtime.Current?[Key.SnapStep]??0);
+        if(snapped==point)return;
+        __1=tr.TransformPoint(snapped);
+        used|=16;
+    }
+
     // Furniture carries its actual rotation in the quaternion. Keep its stock
     // lastRotation in the low bits and remove the marker before persistence.
     private const int Marker=0x5b400000;
@@ -262,8 +328,8 @@ internal static class BuildingTweaks
 
     internal static bool Validate(ConstructionGhostTryPlacingArgs packet,AuthorizationProfile profile,Rules rules)
     {
-        if((packet.LastRotation & unchecked((int)0xfff00000))!=Marker) return true;
-        int requested=(packet.LastRotation>>16)&15;
+        if((packet.LastRotation & unchecked((int)0xffe00000))!=Marker) return true;
+        int requested=(packet.LastRotation>>16)&31;
         packet.LastRotation &= 65535;
         var q=packet.Rotation;
         if(requested==0 || (Allowed(packet.TechType,rules)&requested)!=requested || packet.IsBasePiece ||

@@ -3,7 +3,7 @@ using HarmonyLib;
 
 namespace BelowZeroMods;
 
-[BepInPlugin("lena.bz.solo", "Below Zero extras", "0.13.0")]
+[BepInPlugin("lena.bz.solo", "Below Zero extras", "0.14.0")]
 [BepInProcess("SubnauticaZero.exe")]
 [BepInDependency(SoloSpeed.PluginId, BepInDependency.DependencyFlags.SoftDependency)]
 public sealed class SoloPlugin : BaseUnityPlugin

@@ -1,6 +1,6 @@
 #requires -Version 5.1
 param(
-    [ValidateSet('0.1.0','0.2.0','0.3.0','0.4.0','0.5.0','0.6.0','0.6.1','0.7.0','0.8.0','0.9.0','0.10.0','0.11.0','0.12.0')][string]$Previous = '0.12.0',
+    [ValidateSet('0.1.0','0.2.0','0.3.0','0.4.0','0.5.0','0.6.0','0.6.1','0.7.0','0.8.0','0.9.0','0.10.0','0.11.0','0.12.0','0.13.0')][string]$Previous = '0.13.0',
     [Parameter(Mandatory=$true)][string]$Zip,
     [Parameter(Mandatory=$true)][string]$ScratchRoot,
     [Parameter(Mandatory=$true)][string]$GameDir,
@@ -118,12 +118,12 @@ try {
         Copy-BZFixtureFile "$actualBep\core\$file" "$testGame\BepInEx\core\$file"
     }
     Copy-BZFixtureFile "$actualBep\plugins\Nautilus\Nautilus.dll" "$testGame\BepInEx\plugins\Nautilus\Nautilus.dll"
-    if ($Previous -in '0.3.0','0.4.0','0.5.0','0.6.0','0.6.1','0.7.0','0.8.0','0.9.0','0.10.0','0.11.0','0.12.0') {
+    if ($Previous -in '0.3.0','0.4.0','0.5.0','0.6.0','0.6.1','0.7.0','0.8.0','0.9.0','0.10.0','0.11.0','0.12.0','0.13.0') {
         Copy-BZFixtureFile "$legacyDir\BelowZeroReadouts.dll" "$managed\BelowZeroReadouts\BelowZeroReadouts.dll"
         Copy-BZFixtureFile "$legacyDir\BelowZeroReadouts.dll" "$testGame\BepInEx\plugins\BelowZeroReadouts\BelowZeroReadouts.dll"
     }
     & "$unpack\Install.ps1" -Install Both -GameDir $testGame
-    if ($Previous -in '0.3.0','0.4.0','0.5.0','0.6.0','0.6.1','0.7.0','0.8.0','0.9.0','0.10.0','0.11.0','0.12.0') { Confirm-BZCopy "$backup\BelowZeroReadouts.dll" "$legacyDir\BelowZeroReadouts.dll" }
+    if ($Previous -in '0.3.0','0.4.0','0.5.0','0.6.0','0.6.1','0.7.0','0.8.0','0.9.0','0.10.0','0.11.0','0.12.0','0.13.0') { Confirm-BZCopy "$backup\BelowZeroReadouts.dll" "$legacyDir\BelowZeroReadouts.dll" }
     Confirm-BZCopy "$managed\BelowZeroReadouts\BelowZeroReadouts.dll" "$unpack\BelowZeroReadouts.dll"
     Confirm-BZCopy "$testGame\BepInEx\plugins\BelowZeroReadouts\BelowZeroReadouts.dll" "$unpack\BelowZeroReadouts.dll"
     Copy-BZFixtureFile "$ScratchRoot\fixtures\Plain.dll" "$managed\Fixture\Plain.dll"
@@ -153,7 +153,7 @@ try {
     [IO.File]::Move("$testDir\temporary.dll","$managed\Fixture\Options.dll")
     [IO.File]::Move("$sync\Current.txt","$testDir\current.txt")
     [IO.File]::Move("$sync\Pending.bin","$testDir\pending.bin")
-    if ($Previous -in '0.7.0','0.8.0','0.9.0','0.10.0','0.11.0','0.12.0' -and $env:BZ_LOCAL_PISTOL_BUNDLE) {
+    if ($Previous -in '0.7.0','0.8.0','0.9.0','0.10.0','0.11.0','0.12.0','0.13.0' -and $env:BZ_LOCAL_PISTOL_BUNDLE) {
         $art="$testDir\steamapps\common\Subnautica\BepInEx\plugins\TechPistol\Assets\TechPistol"
         Copy-BZFixtureFile $env:BZ_LOCAL_PISTOL_BUNDLE $art
         $preview = '' | powershell.exe -NoProfile -File "$unpack\Open-BZMP.ps1" -GameDir $testGame -Share

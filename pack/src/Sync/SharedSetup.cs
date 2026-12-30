@@ -25,7 +25,8 @@ internal static partial class GuestSetup
         ["94305AAE7797370880616DE10DE08DD12C47F394C9DD3F2FE28BF225E57A85F7"]="0.9.0",
         ["FBD80C7BCA507E0E7F31442B2511D00641AB524DB10BC6B818C9EA3FA56CEED9"]="0.10.0",
         ["327242AA22779D970FCAECEF314D5AD1BF0141C40026B186F9E28B4E49346827"]="0.11.0",
-        ["F8727D91340E9F335BE20C1CB6DE722D8B8DA009F236578C7599A5847EBF1F83"]="0.12.0"
+        ["F8727D91340E9F335BE20C1CB6DE722D8B8DA009F236578C7599A5847EBF1F83"]="0.12.0",
+        ["1B4CE20FE6701B258557D43991855A94A62875AF67020AA5D6E1D75495F7A683"]="0.13.0"
     };
 
     private static string Storage => Path.Combine(Environment.GetEnvironmentVariable("LOCALAPPDATA") ??
@@ -139,10 +140,17 @@ internal static partial class GuestSetup
         return plan.Encode();
     }
 
+    public static void ChooseStartMenu(string menu)
+    {
+        Program.CheckClosed();
+        LaunchMenu.Set(Storage,menu);
+    }
+
     public static void ArmRejoin(string request)
     {
         Program.CheckClosed();
         string root=Storage;
+        LaunchMenu.Set(root,null);
         SteamReturn.Clear(root,SteamReturn.Ready);
         if(request==null) return;
         var plan=SteamReturn.Parse(request,DateTime.UtcNow.Ticks);
@@ -183,6 +191,7 @@ internal static partial class GuestSetup
                 throw new IOException("Open Below Zero Co-op to install the current version.");
             if(!ModSet.Approved(storage,"Standard.txt",pack.Profile.Digest))
                 throw new IOException("Open Below Zero Co-op to restore the standard profile.");
+            if(!string.IsNullOrEmpty(launcher))CheckLauncherCache(launcher,helper);
             VerifyActive(storage,game);
             if(!GuestBundle.ReadFile(Path.Combine(game,@"SubnauticaZero_Data\Managed\Assembly-CSharp.dll"),32*1024*1024)
                 .SequenceEqual(GuestBundle.ReadFile(Path.Combine(GuestBundle.MpDir,@"Core\Assembly-CSharp.dll"),32*1024*1024)) ||
@@ -207,15 +216,15 @@ internal static partial class GuestSetup
             progress?.Invoke("Checking BepInEx, Nautilus and Map…");
             string runtime=PrepareRuntime(pack,storage,game);
             if(upgrade) pack.Profile.PrepareFiles(storage,game);
-            string tools=PrepareTools(home,helper);
             Program.CheckClosed();
+            string tools=PrepareTools(home,helper,tx);
             Backup(home,GuestBundle.PluginName,previous,pack.Core,Previous);
             Backup(home,Path.GetFileName(hud),before,readout,ReadoutVersions);
             progress?.Invoke("Preparing Steam joins…");
             tx.Set(GuestBundle.Plugin,pack.Core,previous);
             tx.Set(hud,readout,before);
-            tx.Pointer(Path.Combine(sync,"SharedRuntime.txt"),runtime);
-            tx.Pointer(Path.Combine(sync,"Standard.txt"),pack.Profile.Digest);
+            tx.DerivedPin(Path.Combine(sync,"SharedRuntime.txt"),runtime);
+            tx.DerivedPin(Path.Combine(sync,"Standard.txt"),pack.Profile.Digest);
             if(upgrade)
             {
                 tx.Pointer(Path.Combine(sync,"Approved",pack.Profile.Digest+".txt"),pack.Profile.Digest);
@@ -224,27 +233,98 @@ internal static partial class GuestSetup
             // Selecting a profile now chooses plugins only. Save the original
             // profile on disk but use the same verified libraries for both roles.
             if(guest!=null) tx.RemovePointer(Path.Combine(sync,"GuestRuntime.txt"),guest);
+            string autoNotice=PrepareAutomatic(tx,storage,game,pack.Profile);
+            if(updateNotice==null)updateNotice=autoNotice;
             VerifyActive(storage,game);
             if(!string.IsNullOrEmpty(launcher))CacheLauncher(tx,launcher);
             SwitchToCoop(tools,game);
             tx.Commit();
             multiplayer.Complete();
             if(!string.IsNullOrEmpty(launcher))updateNotice=FinishUpdate()??updateNotice;
+            if(tx.Repairs>0 && updateNotice==null)
+                updateNotice="Repaired co-op files. The originals are in the Backups folder.";
         }
         return new[]{game,storage,pack.Profile.Digest,updateNotice};
     }
 
+    private static void ApproveIcons(Activation tx,string storage,IconApproval icons)
+    {
+        string path=Path.Combine(storage,"Sync",IconApproval.Pointer);
+        if(icons.Pin==null)tx.RemovePointer(path,GuestOffer.ReadPointer(storage,IconApproval.Pointer));
+        else tx.Pointer(path,icons.Pin);
+    }
+
+    private static void ResumeSharing(Activation tx,string storage)
+    {
+        tx.RemovePointer(Path.Combine(storage,"Sync",AutoShare.Off),GuestOffer.ReadPointer(storage,AutoShare.Off));
+    }
+
+    internal static void ApproveHost(string storage,ModSet profile,IconApproval icons)
+    {
+        using var tx=new Activation();
+        ResumeSharing(tx,storage);
+        ApproveIcons(tx,storage,icons);
+        tx.Pointer(Path.Combine(storage,"Sync","Share.txt"),profile.Digest);
+        tx.Commit();
+    }
+
     // New downloads remain inert until this player approves their exact bytes.
     // Previously trusted sets and the launcher's own standard profile need no prompt.
+    // A guest download changes Current, never the owner's Vortex receipt.
+    // Switch back only on the explicit Host action. A previous Stop sharing,
+    // approval receipts and the downloaded pack must all survive the switch.
+    private static void RestoreHostProfile(string root,string game)
+    {
+        Program.CheckClosed();
+        string sync=Path.Combine(root,"Sync");
+        if(!GuestOffer.Shared(root) || File.Exists(Path.Combine(sync,"Pending.bin")) ||
+            File.Exists(Path.Combine(sync,"GuestRuntime.txt")) || File.Exists(Path.Combine(sync,SteamReturn.Ready)))
+            throw new IOException("Finish reviewing your download before hosting.");
+        string selected=GuestOffer.ReadPointer(root,"Current.txt");
+        string own=GuestOffer.ReadPointer(root,"Vortex.txt");
+        if(selected==null || selected==own)return;
+        using var tx=new Activation();
+        if(own!=null)
+        {
+            if(!ModSet.Approved(root,Path.Combine("Approved",own+".txt"),own))
+                throw new IOException("Open Mods and review your Vortex files before hosting.");
+            tx.Set(Path.Combine(sync,"Current.txt"),Encoding.ASCII.GetBytes(own),Encoding.ASCII.GetBytes(selected));
+            if(ModSet.Inspect(root,ModSet.Active(root),out _)?.Digest!=own)
+                throw new IOException("Your saved Vortex pack changed. Open Mods and check the files.");
+        }
+        else tx.RemovePointer(Path.Combine(sync,"Current.txt"),selected);
+        VerifyActive(root,game);
+        Program.CheckClosed();
+        tx.Commit();
+    }
+
     public static int ManageShared(string action,string game,string standard,Func<string,string,string,bool> confirm)
     {
+        if(action=="restoreHost")
+        {
+            RestoreHostProfile(Storage,game);
+            return 0;
+        }
+        if(action=="resume")
+        {
+            Program.CheckClosed();
+            var root=Storage;
+            if(!AutoShare.Automatic(root,ModSet.Inspect(root,ModSet.Active(root),out _)))
+                throw new IOException("Check your custom files before sharing.");
+            using var tx=new Activation();
+            ResumeSharing(tx,root);
+            tx.Commit();
+            return 0;
+        }
         if(action!="review" && action!="local" && action!="share" && action!="unshare")
             throw new ArgumentException("Unknown profile action.");
-        return Program.Run(new[]{action,game},(kind,set)=>{
+        return Program.Run(new[]{action,game},(kind,set,icons)=>{
             if(kind=="trust" && set.Digest==standard) return true;
             if(confirm==null) return false;
             var files=string.Join(Environment.NewLine,set.Files.Select(f=>f.Path+"  ("+f.Size.ToString("N0")+" bytes)"));
-            return confirm(kind,set.Digest,files);
+            string[] features=VortexPolicy.Read(set);
+            if(features.Length!=0)files="Built into co-op — "+string.Join(", ",features)+"\r\n\r\n"+files;
+            return confirm(kind,set.Digest,icons+files);
         });
     }
 
@@ -252,8 +332,24 @@ internal static partial class GuestSetup
     {
         var root=Storage;
         var set=ModSet.Inspect(root,ModSet.Active(root),out var id);
+        string download=null;
+        if(File.Exists(Path.Combine(root,"Sync","Pending.bin")))
+        {
+            try
+            {
+                var pending=ModSet.Pending(root);
+                var features=VortexPolicy.Read(pending);
+                download=string.Join(Environment.NewLine,pending.Files.Select(f=>f.Path+"  ("+f.Size.ToString("N0")+" bytes)"))+
+                    (features.Length==0?"":"\r\n\r\nBuilt into co-op\r\n"+string.Join(", ",features))+
+                    "\r\n\r\nSHA-256\r\n"+pending.Digest;
+            }
+            catch(IOException) { download="Couldn't read the download. Choose Use my mods, then join the host again."; }
+            catch(InvalidDataException) { download="Couldn't verify the download. Choose Use my mods, then join the host again."; }
+        }
         return new[]{ModSet.Hex(id),File.Exists(Path.Combine(root,"Sync","Current.txt"))?"selected":"local",
-            set!=null && ModSet.Approved(root,"Share.txt",set.Digest)?"shared":"private",
-            File.Exists(Path.Combine(root,"Sync","Pending.bin"))?"pending":"ready"};
+            AutoShare.Enabled(root,set)?"shared":"private",
+            download!=null?"pending":"ready",VortexRole(root),download??"",
+            AutoShare.Automatic(root,set)?"auto":AutoShare.Stopped(root)?"stopped":"manual",
+            GuestOffer.ReadPointer(root,"Launcher.sha256")??""};
     }
 }

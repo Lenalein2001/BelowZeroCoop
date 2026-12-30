@@ -14,12 +14,12 @@ $root="$Scratch\l\BelowZeroCoopMods"
 $marker="$root\Updates\Active.receipt"
 $pending="$root\Updates\Pending.bzu"
 $pin="$root\BepInEx\Sync\Launcher.sha256"
-$target="$root\Shared\0.13.0\BelowZeroCoop.exe"
+$target="$root\Shared\0.14.0\BelowZeroCoop.exe"
 $work=Join-Path $Scratch ('forward-' + [guid]::NewGuid().ToString('N').Substring(0,8))
 New-Item -ItemType Directory -Path $work | Out-Null
 $stub="$work\Older.exe"
 $source=Get-Content -Raw -LiteralPath "$PSScriptRoot\..\launcher\NetworkSetup.cs"
-$older=$source.Replace('AssemblyVersion("0.13.0.0")','AssemblyVersion("0.12.0.0")')
+$older=$source.Replace('AssemblyVersion("0.14.0.0")','AssemblyVersion("0.13.0.0")')
 if ($source -ceq $older) { throw 'Update the regression fixture version.' }
 [IO.File]::WriteAllText("$work\NetworkSetup.cs",$older)
 $assembly=[Reflection.Assembly]::Load([IO.File]::ReadAllBytes($Launcher))
@@ -31,7 +31,7 @@ try {
 # Missing Standard makes any fallback to the old wrapper fail.
 & "$env:windir\Microsoft.NET\Framework64\v4.0.30319\csc.exe" /nologo /target:winexe /platform:x64 /main:Unified `
     /r:System.Windows.Forms.dll /r:System.Drawing.dll /r:System.ServiceProcess.dll /r:Microsoft.CSharp.dll `
-    "/out:$stub" "/resource:$work\Sync.dll,Sync" "$work\NetworkSetup.cs" "$PSScriptRoot\..\launcher\Unified.cs"
+    "/out:$stub" "/resource:$work\Sync.dll,Sync" "$work\NetworkSetup.cs" "$PSScriptRoot\..\launcher\Unified.cs" "$PSScriptRoot\..\launcher\Dashboard.cs" "$PSScriptRoot\..\launcher\Tools.cs"
 if ($LASTEXITCODE) { throw 'Older wrapper compilation failed.' }
 
 function Invoke-Older([string]$Mode,[int]$Expected,[string]$Message='') {
@@ -51,6 +51,9 @@ function Invoke-Older([string]$Mode,[int]$Expected,[string]$Message='') {
         if (!$stdout.Wait(5000) -or !$stderr.Wait(5000)) { throw 'Launcher streams timed out.' }
         if ($process.ExitCode -ne $Expected -or !$stderr.Result.Contains($Message)) {
             throw "$Mode returned $($process.ExitCode), expected $Expected. $($stderr.Result)"
+        }
+        if ($Expected -eq 0 -and !$stdout.Result.Contains('Verified Below Zero Co-op 0.14.0. Profile ')) {
+            throw "The forwarded launcher didn't report its verified version and profile."
         }
     } finally { $process.Dispose() }
 }
@@ -87,7 +90,7 @@ try {
         # been replaced. The old wrapper must not loop on the failed digest.
         $attempt="$root\Updates\Attempt.sha256"
         $plugin="$env:APPDATA\.botbenson\Subnautica Below Zero\Game\Plugins\BelowZeroCoopMods.dll"
-        $previous=Join-Path (Split-Path $PSScriptRoot -Parent) 'out\BelowZeroCoopMods-0.12.0-win-x64.zip'
+        $previous=Join-Path (Split-Path $PSScriptRoot -Parent) 'out\BelowZeroCoopMods-0.13.0-win-x64.zip'
         Add-Type -AssemblyName System.IO.Compression.FileSystem
         $archive=[IO.Compression.ZipFile]::OpenRead($previous)
         try { [IO.Compression.ZipFileExtensions]::ExtractToFile($archive.GetEntry('BelowZeroCoopMods.dll'),"$work\previous.dll") }
@@ -102,7 +105,7 @@ try {
             Assert-Same $target $Launcher
             Assert-Same $pending $Launcher
             if(!(Test-Path -LiteralPath $attempt) -or [IO.File]::ReadAllText($pin) -cne ('D'*64)){throw 'Failed activation left the wrong launcher selected.'}
-            Assert-Same "$root\Backups\0.12.0\BelowZeroCoopMods.dll" "$work\previous.dll"
+            Assert-Same "$root\Backups\0.13.0\BelowZeroCoopMods.dll" "$work\previous.dll"
         } finally { [IO.Directory]::Delete($marker,$false) }
         Invoke-Older '--prepare' 1 'This launcher is incomplete or has changed.'
         if(Test-Path -LiteralPath $marker){throw 'Failed update was retried without a new join.'}
@@ -112,7 +115,7 @@ try {
         $values=[object[]]::new(3)
         $values[0]="$root\BepInEx"
         $values[1]=[IO.File]::ReadAllBytes($Launcher)
-        $values[2]=12000
+        $values[2]=13000
         if(!$stage.Invoke($null,$values) -or (Test-Path -LiteralPath $attempt)){throw 'A new verified Steam transfer could not retry.'}
         Invoke-Older '--prepare' 0
         Assert-Active

@@ -16,10 +16,14 @@ internal static class SortBulk
     private static readonly FieldInfo Product = AccessTools.Field(Node, "techType");
     private static readonly FieldInfo Icon = AccessTools.Field(Node, "icon");
     private static readonly MethodInfo Click = AccessTools.Method(typeof(uGUI_CraftingMenu), "Action");
-    private static readonly MethodInfo Power = AccessTools.Method(typeof(GhostCrafter), "HasEnoughPower");
-    private static readonly FieldInfo Opened = AccessTools.Field(typeof(GhostCrafter), "_opened");
-    private static readonly FieldInfo Locked = AccessTools.Field(typeof(uGUI_CraftingMenu), "locked");
-    private static readonly FieldInfo Interactive = AccessTools.Field(typeof(uGUI_CraftingMenu), "interactable");
+    private static readonly FieldInfo Locked=AccessTools.Field(typeof(uGUI_CraftingMenu),"locked");
+    private static readonly FieldInfo Interactive=AccessTools.Field(typeof(uGUI_CraftingMenu),"interactable");
+    private static readonly FieldInfo Relay=AccessTools.Field(typeof(GhostCrafter),"powerRelay");
+    private static readonly FieldInfo Habitat=AccessTools.Field(typeof(GhostCrafter),"baseComp");
+
+    internal static PowerRelay Power(GhostCrafter machine) => (PowerRelay)Relay.GetValue(machine);
+    internal static bool Powered(GhostCrafter machine) =>
+        !(Habitat.GetValue(machine) is Base habitat && habitat) || habitat.IsPowered(machine.transform.position);
 
     private sealed class Batch
     {
@@ -28,13 +32,11 @@ internal static class SortBulk
         internal GhostCrafter Machine;
         internal object Node;
         internal TechType Recipe;
-        internal int Total,Remaining;
-        internal float Deadline;
-        internal bool Collected;
+        internal int Total;
     }
 
     private static Batch queue;
-    private static bool repeating;
+    private static bool submitting;
     private static uGUI_ItemIcon hover;
     private static uGUI_CraftingMenu menu;
     private static object selected;
@@ -80,6 +82,11 @@ internal static class SortBulk
         if(node==null || (TreeAction)Kind.GetValue(node)!=TreeAction.Craft) return;
         var type=(TechType)Product.GetValue(node);
         if(!CrafterLogic.IsCraftRecipeUnlocked(type) || TechData.GetCraftAmount(type)<=0) return;
+        if (TechData.GetLinkedItems(type)?.Count>0)
+        {
+            __1.postfix.Append("\n<size=85%>This recipe returns extra items. Craft it one at a time.</size>");
+            return;
+        }
         int n=ReferenceEquals(node,selected)?Quantity(quantity,rules[Key.Bulk],0):1;
         __1.postfix.Append("\n<size=85%>Scroll to change quantity. Shift-click for up to ")
             .Append(rules[Key.Bulk]).Append(" crafts.</size>");
@@ -106,131 +113,128 @@ internal static class SortBulk
         uGUI_Tooltip.Set(hover);
     }
 
+    internal static int CountFor(uGUI_CraftingMenu owner,object node) =>
+        queue!=null && ReferenceEquals(queue.Menu,owner) && ReferenceEquals(queue.Node,node) ? queue.Total : 1;
+
+    internal static void Cancel(uGUI_CraftingMenu owner,object node)
+    {
+        if(CountFor(owner,node)>1) queue=null;
+    }
+
+    // Only the preparatory locker transfer needs the menu. Acknowledgement
+    // resumes the original click once, even if Shift has since been released.
+    internal static void Submit(uGUI_CraftingMenu owner,object node)
+    {
+        submitting=true;
+        try { Click.Invoke(owner,new[]{node}); }
+        finally { submitting=false; queue=null; }
+    }
+
+    internal static int Affordable(int requested,System.Collections.Generic.IList<Ingredient> parts,Func<TechType,int> count)
+    {
+        if(parts==null || parts.Count==0) return 0;
+        for(int i=0;i<parts.Count;++i)
+        {
+            var part=parts[i];
+            if(part==null || part.amount<=0 || part.techType==TechType.None) return 0;
+            long total=part.amount;
+            for(int j=0;j<i;++j) if(parts[j].techType==part.techType) total+=parts[j].amount;
+            requested=Math.Min(requested,(int)(count(part.techType)/total));
+        }
+        return requested;
+    }
+
+    internal static int InBag(TechType recipe,int wanted) =>
+        GameModeManager.GetOption<bool>(GameOption.CraftingRequiresResources)
+            ? Affordable(wanted,TechData.GetIngredients(recipe),Inventory.main.GetPickupCount) : wanted;
+
+    // Run before LockerCraft. No deferred craft is held by the menu once the
+    // native action has been submitted, even while the server response is in flight.
+    [HarmonyPrefix, HarmonyPriority(Priority.First), HarmonyPatch(typeof(uGUI_CraftingMenu), "Action")]
+    private static bool Start(uGUI_CraftingMenu __instance, object __0, bool ___interactable, bool ___locked)
+    {
+        if (submitting) return queue==null || (queue.Session==Runtime.Current && ReferenceEquals(queue.Machine,__instance.client) &&
+            InBag(queue.Recipe,queue.Total)==queue.Total);
+        queue = null;
+        var rules = Runtime.Current;
+        if (rules == null || rules[Key.Bulk] <= 1 || !___interactable || ___locked ||
+            !(__instance.client is GhostCrafter machine) || machine.craftTree != CraftTree.Type.Fabricator ||
+            (TreeAction)Kind.GetValue(__0) != TreeAction.Craft) return true;
+        int total=Quantity(ReferenceEquals(selected,__0)?quantity:1,rules[Key.Bulk],0,
+            Input.GetKey(KeyCode.LeftShift) || Input.GetKey(KeyCode.RightShift));
+        quantity=1;
+        if (total<=1) return true;
+        var recipe = (TechType)Product.GetValue(__0);
+        if (!CrafterLogic.IsCraftRecipeUnlocked(recipe) || TechData.GetCraftAmount(recipe)<=0 ||
+            TechData.GetLinkedItems(recipe)?.Count>0) return true;
+        if (machine.needsPower && GameModeManager.GetOption<bool>(GameOption.TechnologyRequiresPower))
+            total=Math.Min(total,Power(machine) is PowerRelay relay && relay ? (int)(relay.GetPower()/5f) : 0);
+        if (total<1) return false;
+        int bag=InBag(recipe,total);
 #if COOP
-    // The local crafting event sends the normal metadata request from
-    // PerformAction. Tag that request only, including the final repeat.
+        while(total>bag && !LockerCraft.CanSupply(__instance,__0,total)) --total;
+#else
+        total=bag;
+#endif
+        if(total<2) return total==1;
+        queue = new Batch { Session = rules, Menu = __instance, Machine = machine, Node = __0, Recipe = recipe, Total=total };
+        return true;
+    }
+
+    [HarmonyFinalizer,HarmonyPatch(typeof(uGUI_CraftingMenu),"Action")]
+    private static void Submitted(uGUI_CraftingMenu __instance,object __0)
+    {
+#if COOP
+        if(LockerCraft.Waiting(__instance,__0)) return;
+#endif
+        Cancel(__instance,__0);
+    }
+
+#if COOP
     [HarmonyPrefix, HarmonyPatch(typeof(Subnautica.Client.Core.NetworkClient), "SendPacket")]
     private static void Mark(Subnautica.Network.Models.Core.NetworkPacket __0)
     {
         var job=queue;
         if (job==null || job.Session!=Runtime.Current ||
+            (!submitting && LockerCraft.Waiting(job.Menu,job.Node)) ||
             __0 is not Subnautica.Network.Models.Server.MetadataComponentArgs packet ||
             packet.Component is not Subnautica.Network.Models.Metadata.Crafter action ||
             action.IsOpened || action.IsPickup || action.CraftingTechType!=job.Recipe) return;
-        action.CraftingStartTime=BatchAuthority.Marker(job.Total-job.Remaining);
+        action.CraftingStartTime=BatchAuthority.Marker(job.Total);
+        queue=null;
     }
-#endif
-
-    internal static bool Continue(Rules session, Rules current, int remaining) =>
-        session != null && ReferenceEquals(session, current) && remaining > 0 && remaining < session[Key.Bulk];
-
-    internal static void Cancel(uGUI_CraftingMenu menu,object node)
-    {
-        if(ReferenceEquals(queue?.Menu,menu) && ReferenceEquals(queue?.Node,node)) queue=null;
-    }
-
-    // Both an automatic repeat and a delayed locker transfer must enter the
-    // native click handler exactly once without rereading Shift or the wheel.
-    internal static void Submit(uGUI_CraftingMenu owner,object node)
-    {
-        repeating=true;
-        try { Click.Invoke(owner,new[]{node}); }
-        finally { repeating=false; }
-    }
-
-    private static bool Supplied(uGUI_CraftingMenu owner,object node,TechType type)
-    {
-        if(CrafterLogic.IsCraftRecipeFulfilled(type)) return true;
-#if COOP
-        return LockerCraft.CanSupply(owner,node);
 #else
-        return false;
+    [HarmonyPrefix,HarmonyPatch(typeof(GhostCrafter),"Craft")]
+    private static bool Pay(GhostCrafter __instance,TechType __0)
+    {
+        var job=queue;
+        if(job==null || job.Machine!=__instance || job.Recipe!=__0) return true;
+        if(job.Session!=Runtime.Current || InBag(__0,job.Total)<job.Total ||
+            !Powered(__instance)) return false;
+        if(__instance.needsPower && !CrafterLogic.ConsumeEnergy(Power(__instance),5f*(job.Total-1))) return false;
+        for(int i=1;i<job.Total;++i) if(!CrafterLogic.ConsumeResources(__0)) return false;
+        return true;
+    }
+
+    // SurvivalOptions has already applied the live speed setting to one
+    // recipe. Extend this same timer before CrafterLogic starts it.
+    [HarmonyPrefix,HarmonyPriority(Priority.Last),HarmonyPatch(typeof(Crafter),"Craft")]
+    private static void TimeBatch(Crafter __instance,TechType __0,ref float __1)
+    {
+        if(queue!=null && queue.Machine==__instance && queue.Recipe==__0)
+            __1*=queue.Total;
+    }
+
+    [HarmonyPostfix,HarmonyPatch(typeof(CrafterLogic),"Craft")]
+    private static void Finish(CrafterLogic __instance,TechType __0,bool __result)
+    {
+        var job=queue;
+        if(__result && job!=null && job.Machine.logic==__instance && job.Recipe==__0)
+            __instance.numCrafted*=job.Total;
+    }
 #endif
-    }
 
-    // Keep the receiver, node and recipe together. A delayed network response
-    // must never start another craft in a different menu or at another station.
-    [HarmonyPrefix, HarmonyPriority(Priority.First), HarmonyPatch(typeof(uGUI_CraftingMenu), "Action")]
-    private static void Start(uGUI_CraftingMenu __instance, object __0, bool ___interactable, bool ___locked)
-    {
-        if (repeating) return;
-        queue = null;
-        var rules = Runtime.Current;
-        if (rules == null || rules[Key.Bulk] <= 1 || !___interactable || ___locked ||
-            !(__instance.client is GhostCrafter machine) || machine.craftTree != CraftTree.Type.Fabricator ||
-            (TreeAction)Kind.GetValue(__0) != TreeAction.Craft) return;
-        int total=Quantity(ReferenceEquals(selected,__0)?quantity:1,rules[Key.Bulk],0,
-            Input.GetKey(KeyCode.LeftShift) || Input.GetKey(KeyCode.RightShift));
-        quantity=1;
-        if (total<=1) return;
-        var recipe = (TechType)Product.GetValue(__0);
-        if (!CrafterLogic.IsCraftRecipeUnlocked(recipe) || !Supplied(__instance,__0,recipe) ||
-            TechData.GetCraftAmount(recipe) <= 0) return;
-        queue = new Batch { Session = rules, Menu = __instance, Machine = machine, Node = __0, Recipe = recipe,
-            Total=total, Remaining = total - 1, Deadline = Time.realtimeSinceStartup + 60f };
-        Notices.Enqueue($"Queued up to {total} crafts. Close the menu to stop.");
-    }
-
-    [HarmonyPostfix, HarmonyPatch(typeof(GhostCrafter), "OnCraftedItemPickup")]
-    private static void Collected(GhostCrafter __instance)
-    {
-        if (queue != null && ReferenceEquals(queue.Machine, __instance) && __instance.logic &&
-            __instance.logic.craftingTechType == queue.Recipe) queue.Collected = true;
-    }
-
-    private static bool Active(Batch job)
-    {
-        var machine = job.Machine;
-        return Continue(job.Session, Runtime.Current, job.Remaining) && job.Menu && job.Menu.isActiveAndEnabled &&
-            machine && machine.isActiveAndEnabled && ReferenceEquals(job.Menu.client, machine) &&
-            (bool)Opened.GetValue(machine) && Player.main && Inventory.main && machine.logic &&
-            Vector3.Distance(machine.transform.position, Player.main.transform.position) < machine.closeDistance &&
-            (TechType)Product.GetValue(job.Node) == job.Recipe &&
-            Icon.GetValue(job.Node) is uGUI_ItemIcon icon && icon && icon.gameObject.activeInHierarchy;
-    }
-
-    internal static void Tick()
-    {
-        var job = queue;
-        if (job == null) { Wheel(); return; }
-        try
-        {
-#if COOP
-            // The final ordinal must survive until the host acknowledges the
-            // last ingredient and LockerCraft resumes this exact click.
-            if (LockerCraft.Waiting(job.Menu,job.Node)) return;
-#endif
-            if (!Active(job) || Time.realtimeSinceStartup >= job.Deadline || Input.GetKeyDown(KeyCode.Escape)
-#if COOP
-                || !Network.IsMultiplayerActive
-#endif
-                )
-            {
-                queue = null;
-                return;
-            }
-            // The MP request can precede its acknowledgement by several frames.
-            // Wait for real pickup and reset. Never resend on timeout or rejection.
-            if (!job.Collected || job.Machine.logic.craftingTechType != TechType.None ||
-                job.Menu.client.inProgress || (bool)Locked.GetValue(job.Menu) || !(bool)Interactive.GetValue(job.Menu)) return;
-            if (!(bool)Power.Invoke(job.Machine, null) || !CrafterLogic.IsCraftRecipeUnlocked(job.Recipe) ||
-                !Supplied(job.Menu,job.Node,job.Recipe))
-            {
-                queue = null;
-                Notices.Enqueue("Batch stopped. Check power and ingredients.");
-                return;
-            }
-            job.Collected = false;
-            job.Deadline = Time.realtimeSinceStartup + 60f;
-            --job.Remaining;
-            Submit(job.Menu,job.Node);
-        }
-        catch (Exception ex)
-        {
-            queue = null;
-            Debug.LogWarning("[BZ Mods] Batch stopped. " + ex.Message);
-        }
-    }
+    internal static void Tick() => Wheel();
 
     internal static bool IsInput(string label) => AutoSort.IsInput(label);
     internal static bool Destination(string label, TechType type, bool seeded) => AutoSort.Destination(label,type,seeded);

@@ -17,6 +17,7 @@ internal interface IFriendLink
     bool Accept(uint handle);
     void Close(uint handle);
     bool SetPresence(string value);
+    bool HasPresence(string value);
     bool Send(uint handle,byte[] bytes);
     byte[] Read(uint handle);
 }
@@ -28,6 +29,7 @@ internal sealed class SteamSessions : IDisposable
     private const byte Hello=1, Invite=2, Offer=3, Pull=4, Block=5, Unavailable=6;
     private readonly string root;
     private readonly int version;
+    private readonly byte[] launcherPin;
     private readonly Action<SteamReturn> updated;
     private Task<byte[]> source;
     private const int MaxPeers=8;
@@ -57,13 +59,25 @@ internal sealed class SteamSessions : IDisposable
     private string code;
     private Guid session;
     private SteamTarget pending;
-    private double expiry, retryAt, suppressUntil;
+    private double expiry, retryAt, suppressUntil, checkAt;
+    internal bool SocketOpen => listener!=0;
     private SteamTarget recent;
     private bool published, disposed, clearPending;
     internal bool Listening => listener!=0 && published;
     internal SteamTarget Accepted { get; private set; }
     internal bool WaitingForMenu => pending.Account!=0;
     internal bool Connecting => pending.Account!=0 || peers.Values.Any(p=>p.Guest);
+    internal bool CanCancel => pending.Account!=0 || peers.Values.Any(p=>p.Guest && p.Saving==null);
+    internal void CancelGuest()
+    {
+        pending=default;
+        foreach(var handle in peers.Where(p=>p.Value.Guest && p.Value.Saving==null).Select(p=>p.Key).ToArray())
+        {
+            peers.Remove(handle);
+            link.Close(handle);
+        }
+        suppressUntil=0;
+    }
     internal bool Owns(uint socket,uint handle) =>
         (listener!=0 && socket==listener) || peers.ContainsKey(handle);
 
@@ -72,6 +86,17 @@ internal sealed class SteamSessions : IDisposable
     {
         this.root=root; this.updated=updated; this.version=version==0?LauncherRelease.Current:version;
         this.self=self; this.link=link; this.notify=notify; this.join=join;
+        // The launcher records the whole EXE hash at install. Read it once,
+        // outside Tick. A missing pin must never match another missing pin.
+        if(root!=null && this.version>=14000)
+        {
+            try
+            {
+                string pin=GuestOffer.ReadPointer(root,"Launcher.sha256");
+                if(pin!=null)launcherPin=Encoding.ASCII.GetBytes(pin);
+            }
+            catch(Exception) { /* Older guests can still request a signed upgrade. */ }
+        }
     }
 
     internal static bool ValidCode(string value) => value?.Length==6 && value.All(c=>
@@ -138,8 +163,7 @@ internal sealed class SteamSessions : IDisposable
     {
         if(!Listening || session!=peer.Target.Session)return false;
         int number=BitConverter.ToInt32(data,20);
-        if(data.Length!=RequestLength)return false;
-        if(data[3]==Pull && peer.Image!=null)
+        if(data[3]==Pull && data.Length==RequestLength && peer.Image!=null)
         {
             if(number!=peer.Offset || number>=peer.Release.Size)return false;
             int count=Math.Min(BlockSize,peer.Release.Size-number);
@@ -154,11 +178,22 @@ internal sealed class SteamSessions : IDisposable
         peer.Sent=true;
         if(number==version)
         {
+            if(root!=null && version>=14000)
+            {
+                if(launcherPin==null || data.Length!=RequestLength+64 ||
+                    !data.Skip(RequestLength).SequenceEqual(launcherPin))
+                {
+                    notify("Your Steam friend needs the same Below Zero Co-op launcher. Send them your copy.");
+                    return link.Send(handle,Frame(session,Unavailable,version));
+                }
+            }
+            else if(data.Length!=RequestLength)return false;
             var answer=Frame(session,Invite,version,ResponseLength);
             Encoding.ASCII.GetBytes(code).CopyTo(answer,RequestLength);
             ModShare.Id.CopyTo(answer,RequestLength+6);
             return link.Send(handle,answer);
         }
+        if(data.Length!=RequestLength && !(number>=14000 && data.Length==RequestLength+64))return false;
         if(number>version || root==null || peers.Values.Count(p=>!p.Guest && (p.Preparing || p.Image!=null))>=3)
             return link.Send(handle,Frame(session,Unavailable,version));
         // Read a single frozen release off the game thread, shared by guests.
@@ -205,7 +240,8 @@ internal sealed class SteamSessions : IDisposable
             {
                 peers.Remove(handle);
                 link.Close(handle);
-                notify(number<version?"Your friend needs to update Below Zero Co-op before you can join.":
+                notify(number==version?"Use the same Below Zero Co-op launcher as your host. Ask them for their copy.":
+                    number<version?"Your friend needs to update Below Zero Co-op before you can join.":
                     "Your friend's launcher update isn't available. Try joining again in a moment.");
                 return true;
             }
@@ -243,6 +279,7 @@ internal sealed class SteamSessions : IDisposable
     internal void Tick(double now,string hostCode,bool menuReady,bool busy)
     {
         if(disposed) return;
+        hostCode=hostCode?.Trim();
         if(!ValidCode(hostCode)) hostCode=null;
         if(code!=hostCode)
         {
@@ -255,15 +292,26 @@ internal sealed class SteamSessions : IDisposable
             retryAt=now+5;
             clearPending=!link.SetPresence("");
         }
+        // Steam can clear presence on reconnect or when the title menu
+        // transitions into a world. Republish the same session if it vanishes.
+        if(Listening && now>=checkAt)
+        {
+            checkAt=now+5;
+            if(!link.HasPresence(new SteamTarget(self,session).Argument))
+            {
+                published=false;
+                retryAt=0;
+            }
+        }
         if(code!=null && !Listening && now>=retryAt)
         {
-            retryAt=now+10;
+            retryAt=now+3;
             if(listener==0) listener=link.Listen();
             if(listener!=0)
             {
                 if(session==Guid.Empty) session=Guid.NewGuid();
                 published=link.SetPresence(new SteamTarget(self,session).Argument);
-                if(published) clearPending=false;
+                if(published) { clearPending=false; checkAt=now+5; }
             }
         }
         if(pending.Account!=0)
@@ -316,7 +364,9 @@ internal sealed class SteamSessions : IDisposable
             }
             if(peer.Guest && !peer.Sent)
             {
-                if(!link.Send(handle,Frame(peer.Target.Session,Hello,version))) { Left(handle); continue; }
+                var hello=Frame(peer.Target.Session,Hello,version,RequestLength+(launcherPin?.Length??0));
+                launcherPin?.CopyTo(hello,RequestLength);
+                if(!link.Send(handle,hello)) { Left(handle); continue; }
                 peer.Sent=true;
             }
             byte[] data=link.Read(handle);

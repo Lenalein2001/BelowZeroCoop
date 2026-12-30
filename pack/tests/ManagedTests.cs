@@ -74,7 +74,7 @@ internal static partial class Integration
             AccessTools.Method(type,"Awake").Invoke(plugin,null);
             if (id == "example.storage") ordinary = type;
             else if (id == "lena.bz.readouts") readouts = AccessTools.Field(type,"Options").GetValue(null);
-            else options = StaticValue(type,"Values");
+            else if (id != "com.mrpurple6411.RadialTabs") options = StaticValue(type,"Values");
         }
         return plugin;
     }

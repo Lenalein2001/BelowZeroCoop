@@ -1,5 +1,5 @@
 #requires -Version 5.1
-# Offscreen regression test for an already prepared, closed 0.13.0 installation.
+# Offscreen regression test for an already prepared, closed 0.14.0 installation.
 # The harness exercises setup but never opens the game or requests elevation.
 param(
     [Parameter(Mandatory)][string]$Launcher,
@@ -11,9 +11,9 @@ if(Get-Process -Name 'SubnauticaZero','Subnautica.Multiplayer','BelowZeroCoop*',
     throw 'Close the game and launcher first.'
 }
 $sync=Join-Path $env:LOCALAPPDATA 'BelowZeroCoopMods\BepInEx\Sync'
-if([Reflection.AssemblyName]::GetAssemblyName($Launcher).Version -ne [version]'0.13.0.0' -or
+if([Reflection.AssemblyName]::GetAssemblyName($Launcher).Version -ne [version]'0.14.0.0' -or
     (Get-FileHash -LiteralPath $Launcher).Hash -cne [IO.File]::ReadAllText("$sync\Launcher.sha256")){
-    throw 'Use the same 0.13.0 launcher you installed.'
+    throw 'Use the same 0.14.0 launcher you installed.'
 }
 foreach ($file in 'Rejoin.request','Rejoin.ack','Rejoin.ready'){
     if(Test-Path -LiteralPath "$sync\$file"){throw 'Finish the pending rejoin first.'}

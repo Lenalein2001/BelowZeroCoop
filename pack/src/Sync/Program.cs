@@ -41,7 +41,7 @@ internal static class Program
 
     private static int Main(string[] args) => Run(args,null);
 
-    internal static int Run(string[] args,Func<string,ModSet,bool> approve)
+    internal static int Run(string[] args,Func<string,ModSet,string,bool> approve)
     {
         try
         {
@@ -75,6 +75,8 @@ internal static class Program
             if(command=="join") return GuestSetup.Join(root,game);
             if(command=="check" || command=="prepare")
             {
+                if(command=="prepare" && game!=null && GuestOffer.Shared(root))
+                    GuestSetup.PrepareAutomaticProfile(game);
                 string active=ModSet.Active(root);
                 bool required=false;
                 if (Directory.Exists(active))
@@ -82,7 +84,7 @@ internal static class Program
                     var profile=ModSet.Inspect(root,active,out var id);
                     Console.WriteLine("Profile SHA-256  "+ModSet.Hex(id));
                     if (profile==null) Console.WriteLine("Local profile only. Run Share BZ Mods for details.");
-                    else Console.WriteLine(ModSet.Approved(root,"Share.txt",profile.Digest) ? "Hosting with file sharing on." : "Hosting with file sharing off.");
+                    else Console.WriteLine(AutoShare.Enabled(root,profile) ? "Hosting with file sharing on." : "Hosting with file sharing off.");
                     required=profile?.RequiresPistol==true;
                 }
                 if (required && command=="prepare") ArtworkDownload.Ensure(root,game);
@@ -112,6 +114,16 @@ internal static class Program
             if(command=="local")
             {
                 // Keep trusted profile directories and all local plugin files.
+                string previous=GuestOffer.ReadPointer(root,"Current.txt");
+                if(previous!=null && ModSet.Approved(root,"Vortex.txt",previous))
+                {
+                    ModSet.Write(Path.Combine(sync,AutoShare.LocalOnly),Encoding.ASCII.GetBytes(previous));
+                    // Retire the host role with its selection. A subsequent
+                    // guest download with that same ID is still a guest pack.
+                    if(ModSet.Approved(root,AutoShare.Receipt,previous))File.Delete(Path.Combine(sync,AutoShare.Receipt));
+                    if(ModSet.Approved(root,"Share.txt",previous))File.Delete(shared);
+                    File.Delete(Path.Combine(sync,"Vortex.txt"));
+                }
                 SteamReturn.Clear(root,SteamReturn.Request);
                 SteamReturn.Clear(root,SteamReturn.Ack);
                 SteamReturn.Clear(root,SteamReturn.Ready);
@@ -123,8 +135,12 @@ internal static class Program
             }
             else if(command=="unshare")
             {
+                ModSet.Write(Path.Combine(sync,AutoShare.Off),Encoding.ASCII.GetBytes(new string('0',64)));
                 if(File.Exists(shared)) File.Delete(shared);
                 if(File.Exists(guestShare)) File.Delete(guestShare);
+                string icons=Path.Combine(sync,IconApproval.Pointer);
+                ModSet.Plain(icons);
+                if(File.Exists(icons))File.Delete(icons);
                 Console.WriteLine("Mod sharing is off.");
             }
             else if(command=="share" || command=="host")
@@ -137,16 +153,20 @@ internal static class Program
                 if (set.RequiresPistol && !found) throw new IOException("Run Open BZ MP to restore the Tech Pistol artwork first.");
                 Show(set);
                 var offer=command=="host" ? GuestBundle.Create(root,game,set) : null;
-                Console.WriteLine("Anyone who can reach your BZ MP host can request this set before joining.");
+                Console.WriteLine("Anyone who can reach your BZ MP host can request the profile before joining.");
+                var art=IconApproval.Review(root,game,set);
+                if(art.Count!=0)Console.WriteLine(art.Description);
                 Console.WriteLine("Check the files for private data and only share mods you have permission to distribute.");
-                if(!(approve?.Invoke("share",set) ?? Confirm("share",set.Digest))) return 1;
+                if(!(approve?.Invoke("share",set,art.Description) ?? Confirm("share",set.Digest))) return 1;
+                if(IconApproval.Review(root,game,set).Pin!=art.Pin)
+                    throw new IOException("The original icons changed. Review them again.");
                 if (offer!=null)
                 {
                     GuestBundle.Export(root,offer);
                     ModSet.Write(guestShare,Encoding.ASCII.GetBytes(offer.Digest));
                 }
                 else if(File.Exists(guestShare)) File.Delete(guestShare);
-                ModSet.Write(shared,Encoding.ASCII.GetBytes(set.Digest));
+                GuestSetup.ApproveHost(root,set,art);
                 Console.WriteLine("Sharing this exact set. Reapprove it after changing files.");
             }
             else if(command=="review")
@@ -159,7 +179,7 @@ internal static class Program
                 {
                     Console.WriteLine("Plugins run code on your PC. Verify the SHA-256 with a host you trust before enabling this profile.");
                     Console.WriteLine("Your own plugins and settings stay separate.");
-                    if(!(approve?.Invoke("trust",set) ?? Confirm("trust",set.Digest))) return 1;
+                    if(!(approve?.Invoke("trust",set,"") ?? Confirm("trust",set.Digest))) return 1;
                 }
                 if (set.RequiresPistol) ArtworkDownload.Ensure(root,game);
                 set.Select(root,game);

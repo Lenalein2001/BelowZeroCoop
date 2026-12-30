@@ -1,4 +1,4 @@
-// Menu-only probe for 0.13.0. Never packaged. The explicit -bzLiveNetBird
+// Menu-only probe for 0.14.0. Never packaged. The explicit -bzLiveNetBird
 // switch allows BZ MP's normal login and disconnect. No session or save is opened.
 using System;
 using System.Linq;

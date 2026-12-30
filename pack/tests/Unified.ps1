@@ -109,7 +109,7 @@ try {
     if ($LASTEXITCODE) {throw 'The new installation failed the BZ MP cache and loader tests.'}
     $storage = Join-Path $env:LOCALAPPDATA 'BelowZeroCoopMods\BepInEx'
     $sync = Join-Path $storage 'Sync'
-    $localLauncher=Join-Path $env:LOCALAPPDATA 'BelowZeroCoopMods\Shared\0.13.0\BelowZeroCoop.exe'
+    $localLauncher=Join-Path $env:LOCALAPPDATA 'BelowZeroCoopMods\Shared\0.14.0\BelowZeroCoop.exe'
     Assert-Same $localLauncher $Launcher
     if ([IO.File]::ReadAllText("$sync\Launcher.sha256") -cne (Get-FileHash -LiteralPath $Launcher).Hash) {
         throw 'Local launcher pin mismatch.'
@@ -174,12 +174,13 @@ try {
     Copy-File $sourceCoop $coop
     [IO.File]::Delete($custom)
     Invoke-Launcher '--check' $game 0
+    & "$PSScriptRoot\CacheRepair.ps1" -Launcher $Launcher -Game $game -Scratch $fixture
     & "$PSScriptRoot\SharedActions.ps1" -Launcher $Launcher -Game $game -Storage $storage -Scratch $fixture
     & "$PSScriptRoot\LauncherForward.ps1" -Launcher $Launcher -Game $game -Scratch $fixture
     $startup="$fixture\startup"
     [void][IO.Directory]::CreateDirectory($startup)
-    $priorLauncher="$repo\out\BelowZeroCoop-0.12.0.exe"
-    if((Get-FileHash $priorLauncher).Hash -cne 'F2AADE044BD35E4201093ABA680E734C684597ED6BCB6F43B16FD49BB141E798'){throw 'Expected the signed 0.12.0 release.'}
+    $priorLauncher="$repo\out\BelowZeroCoop-0.13.0.exe"
+    if((Get-FileHash $priorLauncher).Hash -cne 'FD6B2C5B5D7DB8BF4A5638BD7E60E96705C1FC8FAD8A16B9915C98C6760B2AD3'){throw 'Expected the signed 0.13.0 release.'}
     & "$env:windir\Microsoft.NET\Framework64\v4.0.30319\csc.exe" /nologo /target:exe /platform:x64 /warnaserror+ `
         "/out:$startup\StartupUpdates.exe" "$PSScriptRoot\StartupUpdates.fixture"
     if($LASTEXITCODE){throw 'Startup tests failed to compile.'}
@@ -219,6 +220,23 @@ try {
             if ($LASTEXITCODE) {throw 'Mono launcher update regression failed.'}
             & $runner steamsync "$testMp\Plugins" "$testMp\Core" "$testMp\Dependencies" "$testMp\Plugins" "$GameDir\SubnauticaZero_Data\Managed" $testMp "$runtime\plugins\SubnauticaMap_BZ"
             if ($LASTEXITCODE) {throw 'Steam mod sync regression failed.'}
+            # Optional private host fixture. No source artwork is needed for
+            # ordinary clean builds. Both guest processes have empty libraries.
+            if ($env:BZ_MONITOR_TEST_GAME -and !$SteamProfile -and !$env:BZ_TEST_VORTEX_GAME) {
+                $previousIcons=$env:BZ_TEST_CLUSTER_ICONS
+                try {
+                    $env:BZ_TEST_VORTEX_GAME=$env:BZ_MONITOR_TEST_GAME
+                    & $runner steamsync "$testMp\Plugins" "$testMp\Core" "$testMp\Dependencies" "$testMp\Plugins" "$GameDir\SubnauticaZero_Data\Managed" $testMp "$runtime\plugins\SubnauticaMap_BZ"
+                    if ($LASTEXITCODE) {throw 'Joined guest icon transfer failed.'}
+                    $env:BZ_TEST_VORTEX_GAME=$null
+                    $env:BZ_TEST_CLUSTER_ICONS='1'
+                    & $runner cluster "$testMp\Plugins" "$testMp\Core" "$testMp\Dependencies" "$testMp\Plugins" "$GameDir\SubnauticaZero_Data\Managed" $testMp "$runtime\plugins\SubnauticaMap_BZ"
+                    if ($LASTEXITCODE) {throw 'Two-guest icon sync failed.'}
+                } finally {
+                    $env:BZ_TEST_VORTEX_GAME=$null
+                    $env:BZ_TEST_CLUSTER_ICONS=$previousIcons
+                }
+            }
         } finally {
             $env:BZ_TEST_SIGNED_LAUNCHER=$previousSigned
             $env:BZ_TEST_LAUNCHER=$previousFixture

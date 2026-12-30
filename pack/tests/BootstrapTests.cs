@@ -131,7 +131,7 @@ internal static partial class Integration
             && !File.Exists(Path.Combine(guestGame,"winhttp.dll")) && !File.Exists(Path.Combine(guestGame,"doorstop_config.ini")),
             "game folder stays free of solo loader");
         Check(ModSet.Inspect(storage,ModSet.Active(storage),out _)?.Digest==ModSet.Hex(ModShare.Id),"same plugin profile");
-        string tools=Path.Combine(home,"BelowZeroCoopMods","Guest","0.13.0");
+        string tools=Path.Combine(home,"BelowZeroCoopMods","Guest","0.14.0");
         Check(File.Exists(Path.Combine(tools,"BZ Coop.cmd")) && File.Exists(Path.Combine(tools,"BZ Solo.cmd")),
             "guest has both Steam profile shortcuts");
         Check(File.Exists(Path.Combine(tools,"Open BZ MP.cmd")) && Run(Path.Combine(tools,"BZModSync.exe"),"",0,"check")

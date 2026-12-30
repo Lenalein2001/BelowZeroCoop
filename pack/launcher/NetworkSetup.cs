@@ -14,7 +14,7 @@ using System.Text;
 using System.Threading;
 using Microsoft.Win32;
 
-[assembly: AssemblyVersion("0.13.0.0")]
+[assembly: AssemblyVersion("0.14.0.0")]
 [assembly: AssemblyTitle("Below Zero Co-op")]
 internal static class NetworkSetup
 {

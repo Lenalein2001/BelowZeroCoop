@@ -28,7 +28,7 @@ internal sealed class PistolSight : MonoBehaviour
         var canvas=go.GetComponent<Canvas>();
         canvas.renderMode=RenderMode.WorldSpace;
         canvas.worldCamera=MainCamera.camera;
-        LockerUI.Paint(screen,new Color(.016f,.085f,.14f,.54f));
+        LockerUI.Paint(screen,new Color(.016f,.085f,.14f,.92f));
         mode=LockerUI.Label(screen,"",8,5,394,60,50,LockerUI.RGB("91FAFE"),TextAlignmentOptions.Center);
         nameLine=LockerUI.Label(screen,"",8,66,394,62,54,Color.white,TextAlignmentOptions.Center);
         health=LockerUI.Label(screen,"",8,130,394,67,51,LockerUI.RGB("FFCF66"),TextAlignmentOptions.Center);

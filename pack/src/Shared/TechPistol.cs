@@ -13,11 +13,8 @@ internal static partial class TechPistol
     private static PropulsionCannonWeapon drawn;
     private static PistolSight sight;
     private static byte mode = Laser;
-    private static bool pressed;
-    private static VFXElectricLine[] lines;
-    private static float beamUntil;
-    private static Vector3 beamTarget;
-
+    private static PistolEffects beam;
+    private static int sampledFrame;
     // Capacitor state belongs to the shooter. The host independently times
     // charge start and release. A release packet cannot select its own damage.
     internal sealed class Capacitor
@@ -31,6 +28,7 @@ internal static partial class TechPistol
         internal float Charge(float now) => Math.Min(100, energy + Math.Max(0, now - updated) * 10);
         internal float Fraction(float now, int speed) => Charging
             ? Math.Min(Math.Min(1, Charge(now) / 40f), Math.Max(0, now - started) * speed / 100f) : 0;
+        internal bool Cooling(float now) => now < nextShot;
         internal void Cancel() => Charging = false;
 
         internal bool Fire(byte selected, float now, int speed, out float strength)
@@ -74,29 +72,59 @@ internal static partial class TechPistol
         tool is PropulsionCannonWeapon && tool && tool.pickupable && IsPistol(tool.pickupable.GetTechType());
 
     // PlayerTool normally derives animation parameter names from the item's ID.
-    // The pistol uses the installed propulsion cannon rig and animation states.
+    // Choose the arms clip that matches the actual first-person mesh.
     [HarmonyPostfix, HarmonyPatch(typeof(PlayerTool), "get_animToolName")]
     private static void Animation(PlayerTool __instance, ref string __result)
     {
-        if (Pistol(__instance)) __result = TechType.PropulsionCannon.AsString(true);
+        if (Pistol(__instance)) __result = PistolModel.ArmPose.AsString(true);
     }
 
+    // OnDraw checks the tracker by pickup ID even when QuickSlots selected
+    // the correct animation name. Keep the donor's draw/IK timing on redraw.
+    [HarmonyPrefix, HarmonyPatch(typeof(AnimatedPlayerToolTracker), nameof(AnimatedPlayerToolTracker.IsToolAnimationActive), typeof(TechType))]
+    private static void DrawState(ref TechType __0)
+    {
+        if (IsPistol(__0)) __0 = PistolModel.ArmPose;
+    }
+
+    // The donor's first-use animation grabs the player's other hand, then
+    // discharges the cannon. Use its normal draw for every pistol instead.
+    [HarmonyPrefix, HarmonyPatch(typeof(PropulsionCannonWeapon), nameof(PropulsionCannonWeapon.OnEquip))]
+    private static bool Equip(PropulsionCannonWeapon __instance) => !Pistol(__instance);
+
+    // Saved games can restore the pistol after the donor's Awake cached
+    // two-handed IK. Apply the grip once the draw event restores its targets.
+    [HarmonyPostfix, HarmonyPatch(typeof(PlayerTool), nameof(PlayerTool.OnToolAnimDraw))]
+    private static void Grip(PlayerTool __instance)
+    {
+        if (Pistol(__instance) && __instance.GetComponentInChildren<PistolSight>(true))
+        {
+            __instance.leftHandIKTarget = null;
+            __instance.OverrideIKAim(__instance.ikAimRightArm, false, false);
+        }
+    }
+
+    // GUIHand consumes the native press so it cannot load or grab objects.
+    // Read all edges together after the hand has sampled GameInput.
     [HarmonyPrefix, HarmonyPatch(typeof(PropulsionCannonWeapon), "OnRightHandDown")]
     private static bool Trigger(PropulsionCannonWeapon __instance, ref bool __result)
     {
         if (!Pistol(__instance)) return true;
-        if (__instance == drawn) pressed = true;
         __result = true;
         return false;
     }
 
     [HarmonyPrefix, HarmonyPatch(typeof(PropulsionCannonWeapon), "OnAltDown")]
-    private static bool Change(PropulsionCannonWeapon __instance, ref bool __result)
+    private static bool Change(PropulsionCannonWeapon __instance, ref bool __result) =>
+        Trigger(__instance, ref __result);
+
+    // The cutter's sustained-use clip lowers the pistol into the quick
+    // slots. Keep its ready pose while the charge and beam are active.
+    [HarmonyPostfix, HarmonyPatch(typeof(PlayerTool), nameof(PlayerTool.GetUsedToolThisFrame))]
+    private static void UsingPistol(PlayerTool __instance, ref bool __result)
     {
-        if (!Pistol(__instance)) return true;
-        if (__instance == drawn && Runtime.Current?[Key.Pistol] == 1) Cycle();
-        __result = true;
-        return false;
+        if (__instance == drawn && drawn)
+            __result = !sight && (local.Charging || (IsBeam(mode) && GameInput.GetButtonHeld(GameInput.Button.RightHand)));
     }
 
     [HarmonyPrefix, HarmonyPatch(typeof(PropulsionCannonWeapon), "OnToolBleederHitAnim")]
@@ -123,138 +151,163 @@ internal static partial class TechPistol
             __result = "Tech Pistol disabled";
             return false;
         }
-        var fire = GameInput.GetBindingName(GameInput.Button.RightHand, GameInput.BindingSet.Primary);
-        var change = GameInput.GetBindingName(GameInput.Button.AltTool, GameInput.BindingSet.Primary);
+        var fire = uGUI.FormatButton(GameInput.Button.RightHand);
+        var change = uGUI.FormatButton(GameInput.Button.AltTool);
         string action = mode == Cannon ? (local.Charging
             ? $"Release to fire ({local.Fraction(Time.time, rules[Key.CannonCharge]):0%})" : "Hold to charge")
-            : mode == Laser ? "Hold to fire" : "Resize";
+            : mode == Laser ? "Hold to fire" : "Hold to resize";
         string reset = mode is Big or Small
-            ? "   " + GameInput.GetBindingName(GameInput.Button.Deconstruct, GameInput.BindingSet.Primary) + ": Reset" : "";
-        __result = $"{Names[mode]}  {local.Charge(Time.time):0}%   {fire}: {action}   {change}: Mode{reset}";
+            ? "   " + uGUI.FormatButton(GameInput.Button.Deconstruct) + " Reset" : "";
+        __result = $"{Names[mode]}  {local.Charge(Time.time):0}%   {fire} {action}   {change} Mode{reset}";
         string targetName=null,hp=null;
         if (MainCamera.camera && Trace(MainCamera.camera.transform.position, MainCamera.camera.transform.forward,
             rules[Key.PistolRange], out var hit) && Target(hit.collider) is Creature creature && creature && creature.liveMixin)
         {
-            var health = creature.liveMixin;
             targetName=Language.main.Get(CraftData.GetTechType(creature.gameObject));
+#if COOP
+            hp=HealthLabel(creature);
+#else
+            var health = creature.liveMixin;
             hp=$"{health.health:0}/{health.maxHealth:0} HP";
-            __result += $"\n{targetName}  {hp}";
+#endif
+            __result += "\n"+targetName+(hp==null?"":"  "+hp);
         }
         if(sight && drawn==__instance) sight.Show(Names[mode],local.Charge(Time.time),targetName,hp,
             local.Charging ? local.Fraction(Time.time,rules[Key.CannonCharge]) : -1f);
         return false;
     }
 
-    private static void Cycle()
+    internal static byte NextMode(byte current) => current == Small ? Laser : (byte)(current + 1);
+
+    internal static byte ActionFor(byte selected, bool charging, bool down, bool held, bool reset)
     {
-        mode = mode == Small ? Laser : (byte)(mode + 1);
-        local.Cancel();
-        pressed = false;
+        if (selected == Cannon)
+        {
+            if (charging) return held ? (byte)0 : Cannon;
+            return down ? StartCharge : (byte)0;
+        }
+        if (selected is Big or Small && reset) return Reset;
+        return IsBeam(selected) && (down || held) ? selected : (byte)0;
     }
+
+    internal static bool IsBeam(byte selected) => selected is Laser or Big or Small;
+
+    internal static bool Sustain(byte previous, byte action, bool accepted, bool coolingDown) =>
+        IsBeam(action) && (accepted || (previous == action && coolingDown));
 
     internal static void Tick()
     {
         UpdateScales();
+        TickPlasma();
+#if COOP
+        UpdateObservers();
+#endif
+        // GUIHand may stop sampling entirely during a pause, death or a scene change.
+        if (!ReferenceEquals(drawn, null) && (!drawn || !drawn.isDrawn || !drawn.isActiveAndEnabled ||
+            Runtime.Current?[Key.Pistol] != 1 || !Player.main || Time.timeScale <= 0)) Select(null);
+        else if (beam && Time.frameCount - sampledFrame > 1)
+        {
+            local.Cancel();
+            StopBeam();
+        }
+    }
+
+    private static void Select(PropulsionCannonWeapon tool)
+    {
+        StopBeam();
+        if (sight) sight.Sleep();
+        drawn = tool;
+        local.Cancel();
+        sight = tool ? tool.GetComponentInChildren<PistolSight>(true) : null;
+        if (tool) PistolEffects.Prepare();
+    }
+
+    // BZ dispatches GUIHand through ManagedUpdate.UpdateInput. A separate
+    // MonoBehaviour.Update can see the previous button state, especially on
+    // a short cannon tap. GUIHand consumes its own copy of the input flags.
+    [HarmonyPostfix, HarmonyPatch(typeof(GUIHand), "OnUpdate")]
+    private static void ReadControls(GUIHand __instance)
+    {
+        if (!Player.main || __instance.player != Player.main) return;
         var rules = Runtime.Current;
-        var tool = rules?[Key.Pistol] == 1 && Player.main && Inventory.main
+        var tool = rules?[Key.Pistol] == 1 && Inventory.main
             ? Inventory.main.GetHeldTool() as PropulsionCannonWeapon : null;
         if (!tool || !tool.isDrawn || !Pistol(tool)) tool = null;
-        if (tool != drawn || !tool)
-        {
-            if (drawn) StopBeam();
-            if (sight) sight.Sleep();
-            sight=tool ? tool.GetComponentInChildren<PistolSight>(true) : null;
-            lines = null;
-            drawn = tool;
-            pressed = false;
-            local.Cancel();
-            if (tool)
-            {
-                var weapon = tool.propulsionCannon;
-                lines = weapon && weapon.fxBeam ? weapon.fxBeam.GetComponentsInChildren<VFXElectricLine>(true) : null;
-            }
-            return;
-        }
-        bool down = pressed;
-        pressed = false;
-        if (!AvatarInputHandler.main || !AvatarInputHandler.main.IsEnabled() || !Player.main.IsAlive() ||
-            Player.main.GetVehicle() || Player.main.IsInside() || GameInput.IsScanningInput() ||
-            !tool.propulsionCannon || !MainCamera.camera || Time.timeScale <= 0)
+        if (tool != drawn) Select(tool);
+        if (!tool) return;
+        if (!AvatarInputHandler.main || !AvatarInputHandler.main.IsEnabled() || !Player.main.IsFreeToInteract() ||
+            Player.main.GetPDA()?.isInUse == true || Player.main.GetVehicle() || Player.main.IsInside() ||
+            GameInput.IsScanningInput() || !tool.propulsionCannon || !MainCamera.camera || Time.timeScale <= 0)
         {
             local.Cancel();
             StopBeam();
             return;
         }
-        if (Input.GetKeyDown(KeyCode.H) && !GameInput.GetButtonDown(GameInput.Button.AltTool))
+        if (GameInput.GetButtonDown(GameInput.Button.AltTool))
         {
-            Cycle();
+            mode = NextMode(mode);
+            local.Cancel();
+            StopBeam();
             return;
         }
         var eye = MainCamera.camera.transform;
-        UpdateBeam(eye.forward);
-        bool held = Player.main.GetRightHandHeld();
-        if (mode == Cannon)
+        sampledFrame = Time.frameCount;
+        bool held = GameInput.GetButtonHeld(GameInput.Button.RightHand);
+        byte action = ActionFor(mode, local.Charging, GameInput.GetButtonDown(GameInput.Button.RightHand),
+            held, GameInput.GetButtonDown(GameInput.Button.Deconstruct));
+        if (!IsBeam(action) || (beam && beam.Mode != action)) StopBeam();
+        bool accepted = action != 0 && Request(action, eye, rules);
+        if (Sustain(beam ? beam.Mode : (byte)0, action, accepted, local.Cooling(Time.time)))
         {
-            if (down && !local.Charging) Request(StartCharge, eye, rules);
-            if (local.Charging && !held) Request(Cannon, eye, rules);
+            var muzzle = tool.propulsionCannon.muzzle;
+            if (muzzle)
+            {
+                if (!beam) beam = PistolEffects.Beam(muzzle, action);
+                if (beam) beam.Aim(muzzle.position, Endpoint(eye.position, eye.forward, rules[Key.PistolRange]));
+            }
+            else StopBeam();
         }
-        else if (mode is Big or Small && GameInput.GetButtonDown(GameInput.Button.Deconstruct))
-            Request(Reset, eye, rules);
-        else if (down || (mode == Laser && held))
-            Request(mode, eye, rules);
+        else StopBeam();
+        if (action == StartCharge && local.Charging && !held) Request(Cannon, eye, rules);
     }
 
-    private static void Request(byte selected, Transform eye, Rules rules)
+    private static Vector3 Endpoint(Vector3 origin, Vector3 aim, int range) =>
+        Trace(origin, aim, range, out var hit) ? hit.point : origin + aim * range;
+
+    private static bool Request(byte selected, Transform eye, Rules rules)
     {
         if (!local.Fire(selected, Time.time, rules[Key.CannonCharge], out var strength))
         {
             if (selected == Cannon) local.Cancel();
-            return;
-        }
-        if (selected != StartCharge)
-        {
-            var weapon = drawn.propulsionCannon;
-            weapon.PlayShootFxAndSound();
-            if (weapon.fxBeam && weapon.muzzle && lines?.Length > 0)
-            {
-                beamUntil = Time.time + (selected == Laser ? .26f : .12f);
-                beamTarget = Trace(eye.position, eye.forward, rules[Key.PistolRange], out var hit)
-                    ? hit.point : eye.position + eye.forward * rules[Key.PistolRange];
-                weapon.fxBeam.SetActive(true);
-                UpdateBeam(eye.forward);
-            }
+            return false;
         }
 #if COOP
-        if (!Transport.IsHost)
-        {
-            Transport.SendPistol(Encode(selected, eye.forward));
-            return;
-        }
+        bool host = Transport.IsHost;
+        if (!host) return Transport.SendPistol(Encode(selected, eye.forward));
 #endif
-        if (selected != StartCharge) Hit(eye.position, eye.forward, selected, strength, rules);
-    }
-
-    private static void UpdateBeam(Vector3 aim)
-    {
-        if (beamUntil == 0) return;
-        if (Time.time >= beamUntil)
+        if (selected == StartCharge) return true;
+        if (selected == Cannon)
         {
-            StopBeam();
-            return;
+            var weapon = drawn.propulsionCannon;
+            return Launch(eye.position, eye.forward, strength, rules,
+                weapon.muzzle ? weapon.muzzle.position : eye.position, weapon.shootSound);
         }
-        foreach (var line in lines)
-        {
-            if (!line) continue;
-            line.origin = drawn.propulsionCannon.muzzle.position;
-            line.originVector = aim;
-            line.target = beamTarget;
-        }
+#if COOP
+        Relay(Subnautica.Server.Core.Server.Instance?.GetServerOwner(), eye.position, eye.forward, selected, strength, rules);
+#endif
+        Hit(eye.position, eye.forward, selected, strength, rules);
+        return true;
     }
 
     private static void StopBeam()
     {
-        if (beamUntil > 0 && drawn && drawn.propulsionCannon && drawn.propulsionCannon.fxBeam)
-            drawn.propulsionCannon.fxBeam.SetActive(false);
-        beamUntil = 0;
+        if (!beam) return;
+        beam.Close();
+        beam = null;
+#if COOP
+        if (!Transport.IsHost) Transport.SendPistol(Encode(0, Vector3.forward));
+        else if (Subnautica.Server.Core.Server.Instance?.GetServerOwner() is { } owner)
+            Transport.BroadcastEffect(owner.PlayerId, 0, 0, default);
+#endif
     }
 }

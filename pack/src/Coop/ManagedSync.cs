@@ -35,7 +35,7 @@ internal static class ManagedSync
     {
         Directory.CreateDirectory(storage);
         string log = Path.Combine(storage,"Bridge.log");
-        File.WriteAllText(log,"Below Zero co-op mods 0.13.0" + Environment.NewLine);
+        File.WriteAllText(log,"Below Zero co-op mods 0.14.0" + Environment.NewLine);
         write = message => {
             try { File.AppendAllText(log,message + Environment.NewLine); }
             catch (IOException) { }

@@ -6,7 +6,7 @@ import shutil
 import sys
 
 game, scratch, mode = Path(sys.argv[1]), Path(sys.argv[2]), sys.argv[3]
-if mode not in {"settings", "steam", "updates", "ports", "readouts", "managed", "dependencies", "bridge", "guestbridge", "nautilus", "hooks", "loader", "startup", "gameplay", "pistol", "sortbulk", "workshop", "autosort", "custom", "docks", "model", "survival"}:
+if mode not in {"settings", "vortex", "steam", "updates", "ports", "readouts", "managed", "dependencies", "bridge", "guestbridge", "nautilus", "hooks", "loader", "startup", "gameplay", "pistol", "sortbulk", "workshop", "autosort", "custom", "docks", "model", "survival"}:
     raise ValueError(mode)
 work = Path(__file__).resolve().parents[1]
 vm = game / "MonoBleedingEdge"

@@ -13,9 +13,12 @@
     <ProjectReference Include="BelowZeroCoopMods.csproj" ReferenceOutputAssembly="false" />
     <ProjectReference Include="BelowZeroReadouts.csproj" ReferenceOutputAssembly="false" />
     <Compile Include="Coop\ModSet.cs" />
+    <Compile Include="Coop\LaunchMenu.cs" />
     <Compile Include="Coop\SteamTarget.cs;Coop\SteamReturn.cs;Coop\LauncherRelease.cs" />
     <Compile Include="Coop\GuestOffer.cs" />
     <Compile Include="Shared\PistolArtwork.cs" />
+    <Compile Include="Shared\WorkshopArt.cs;Coop\IconApproval.cs;Coop\AutoShare.cs" />
+    <Compile Include="Shared\Rules.cs;Coop\VortexPolicy.cs;Coop\HostRuleFile.cs" />
     <Compile Include="Sync\*.cs" />
     <EmbeddedResource Include="Sync\TechPistol-NOTICE.txt" LogicalName="TechPistol-NOTICE.txt" />
     <EmbeddedResource Include="..\Open-BZMP.ps1;..\Switch-BZ.ps1;..\Open BZ MP.cmd;..\Check BZ Mods.cmd;..\Use Local BZ Mods.cmd;..\Share BZ Mods.cmd;..\Stop Sharing BZ Mods.cmd;..\README.md" LogicalName="Guest.%(Filename)%(Extension)" />

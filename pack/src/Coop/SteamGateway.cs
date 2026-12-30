@@ -29,6 +29,7 @@ internal sealed class SteamGateway : IFriendLink, IDisposable
     internal SteamGateway(ulong account)
     {
         Self=account;
+        SteamNetworkingUtils.InitRelayNetworkAccess();
         Sessions=new SteamSessions(this,account,Notices.Enqueue,SteamJoin.Begin,ModShare.Storage,
             plan=>SteamJoin.OfferReturn(plan,true));
         try
@@ -113,13 +114,70 @@ internal sealed class SteamGateway : IFriendLink, IDisposable
     public void Close(uint handle) =>
         SteamNetworkingSockets.CloseConnection((HSteamNetConnection)handle,1000,"",false);
 
+    private const string FriendSession="bz_coop";
+    internal bool JoinButton { get; private set; }
+
+    internal static bool MayWrite(string existing,string previous,ulong self) =>
+        string.IsNullOrEmpty(existing) || existing==previous ||
+        (SteamTarget.Parse(existing,out var old) && old.Account==self);
+
+    public bool HasPresence(string value)
+    {
+        var me=new CSteamID(Self);
+        JoinButton=SteamFriends.GetFriendRichPresence(me,"connect")==value;
+        // Retry the primary Steam join button even if the private friend
+        // listing is still available.
+        return JoinButton && SteamFriends.GetFriendRichPresence(me,FriendSession)==value;
+    }
+
     public bool SetPresence(string value)
     {
-        string existing=SteamFriends.GetFriendRichPresence(new CSteamID(Self),"connect");
-        if(!string.IsNullOrEmpty(existing) && existing!=owned) return false;
-        if(!SteamFriends.SetRichPresence("connect",value)) return false;
-        owned=value;
-        return true;
+        var me=new CSteamID(Self);
+        string existing=SteamFriends.GetFriendRichPresence(me,"connect");
+        string alternate=SteamFriends.GetFriendRichPresence(me,FriendSession);
+        bool primaryAllowed=MayWrite(existing,owned,Self);
+        bool alternateAllowed=MayWrite(alternate,owned,Self);
+        bool clear=string.IsNullOrEmpty(value);
+        bool primary=primaryAllowed && (existing==value || SteamFriends.SetRichPresence("connect",value));
+        bool listed=alternateAllowed && (alternate==value || SteamFriends.SetRichPresence(FriendSession,value));
+        JoinButton=!clear && primary;
+        if(clear) return (!primaryAllowed || primary) && (!alternateAllowed || listed);
+        if(primary || listed)owned=value;
+        return primary || listed;
+    }
+
+    internal static bool FriendTarget(ulong id,string primary,string alternate,out SteamTarget target) =>
+        (SteamTarget.Parse(primary,out target) && target.Account==id) ||
+        (SteamTarget.Parse(alternate,out target) && target.Account==id);
+
+    internal bool Target(CSteamID friend,out SteamTarget target)
+    {
+        target=default;
+        return IsFriend((ulong)friend) && SteamFriends.GetFriendGamePlayed(friend,out var game) &&
+            game.m_gameID.AppID().m_AppId==848450 && FriendTarget((ulong)friend,
+            SteamFriends.GetFriendRichPresence(friend,"connect"),
+            SteamFriends.GetFriendRichPresence(friend,FriendSession),out target);
+    }
+
+    internal void FindFriends(Action<SteamTarget,string,Action> add)
+    {
+        const EFriendFlags flags=EFriendFlags.k_EFriendFlagImmediate;
+        int total=SteamFriends.GetFriendCount(flags);
+        for(int i=0;i<total;i++)
+        {
+            var id=SteamFriends.GetFriendByIndex(i,flags);
+            if(!Target(id,out var listed))continue;
+            string name=SteamMenu.FriendName(SteamFriends.GetFriendPersonaName(id));
+            add(listed,"Join "+name,()=>{
+                try
+                {
+                    if(!closed && Target(id,out var current) && current.Session==listed.Session)
+                        Sessions.Request(current,(ulong)id,SteamJoin.Now,SteamJoin.Busy);
+                    else Notices.Enqueue("Your friend's session changed. Choose them again from Steam friends.");
+                }
+                catch(Exception e) { SteamJoin.CallbackError(e); }
+            });
+        }
     }
 
     public bool Send(uint handle,byte[] bytes)

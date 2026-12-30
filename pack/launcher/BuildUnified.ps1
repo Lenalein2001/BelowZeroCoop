@@ -34,7 +34,7 @@ $csc="$env:windir\Microsoft.NET\Framework64\v4.0.30319\csc.exe"
 & $csc /nologo /target:winexe /platform:x64 /optimize+ /warnaserror+ /main:Unified `
     /r:System.Windows.Forms.dll /r:System.Drawing.dll /r:System.ServiceProcess.dll /r:Microsoft.CSharp.dll `
     "/out:$OutputPath" "/resource:$helper,Sync" "/resource:$pack,Standard" `
-    "$PSScriptRoot\NetworkSetup.cs" "$PSScriptRoot\Unified.cs"
+    "$PSScriptRoot\NetworkSetup.cs" "$PSScriptRoot\Unified.cs" "$PSScriptRoot\Dashboard.cs" "$PSScriptRoot\Tools.cs"
 if ($LASTEXITCODE) { throw 'Shared launcher build failed.' }
 if (!$CompileOnly) { & "$PSScriptRoot\Sign-Launcher.ps1" -Path $OutputPath }
 Get-FileHash -LiteralPath $OutputPath

@@ -48,7 +48,7 @@ $writeLink=$exe.GetType('CoopWindow',$true).GetMethod('WriteShortcut',$flags)
 $linkPath=$writeLink.Invoke($null,@($testDesktop))
 if([IO.Path]::GetDirectoryName($linkPath) -cne $testDesktop){throw 'Shortcut outside test folder.'}
 $link=(New-Object -ComObject WScript.Shell).CreateShortcut($linkPath)
-$pinned=Join-Path ([IO.Path]::GetDirectoryName($Storage)) 'Shared\0.13.0\BelowZeroCoop.exe'
+$pinned=Join-Path ([IO.Path]::GetDirectoryName($Storage)) 'Shared\0.14.0\BelowZeroCoop.exe'
 if ($link.TargetPath -ne $pinned -or $link.Arguments -cne '--play' -or
     $link.WorkingDirectory -ne [IO.Path]::GetDirectoryName($pinned)) {throw 'Wrong Play shortcut.'}
 $before=(Get-FileHash -LiteralPath $linkPath).Hash
@@ -79,11 +79,13 @@ $manage=$api.GetMethod('ManageShared')
 $status=$api.GetMethod('SharedStatus')
 $standard=[IO.File]::ReadAllText("$Storage\Sync\Standard.txt")
 $active=$status.Invoke($null,@())
-if($active[0] -cne $standard -or $active[1] -ne 'local') {throw 'Expected standard profile.'}
+if($active[0] -cne $standard -or $active[1] -ne 'local' -or $active[2] -ne 'shared' -or
+    $active[6] -ne 'auto' -or (Test-Path "$Storage\Sync\Share.txt")) {throw 'Expected automatic standard profile sharing.'}
 $fixtureMod="$Storage\plugins\extra.txt"
 [IO.File]::WriteAllText($fixtureMod,'fixture '+[guid]::NewGuid().ToString('N'))
 $id=$status.Invoke($null,@())[0]
 if ($id -ceq $standard) {throw 'Mod change missed.'}
+if($status.Invoke($null,@())[2] -ne 'private') {throw 'Custom files were automatically shared.'}
 $decline=[Func[string,string,string,bool]]{param($kind,$digest,$files) return $false}
 $approve=[Func[string,string,string,bool]]{param($kind,$digest,$files)
     return ($kind -in 'share','trust' -and $digest -ceq $id -and $files.Contains('extra.txt'))
@@ -97,12 +99,17 @@ if(Test-Path "$Storage\Sync\Share.txt"){throw 'Share cancellation ignored.'}
 Invoke-ProfileAction 'share' $approve 0
 if($status.Invoke($null,@())[2] -ne 'shared' -or (Test-Path "$Storage\Sync\Invites")) {throw 'Expected sharing without a ZIP.'}
 Invoke-ProfileAction 'unshare' $null 0
+if(!(Test-Path "$Storage\Sync\NoShare.txt") -or $status.Invoke($null,@())[2] -ne 'private'){throw 'Stop sharing was ignored.'}
 $type=$helper.GetType('BelowZeroMods.ModSet',$true)
 $set=$type.GetMethod('Capture',$flags).Invoke($null,@("$Storage\plugins"))
 $obj=[Reflection.BindingFlags]'Instance,NonPublic'
 $full=$type.GetMethod('IncludePistol',$obj).Invoke($set,@())
 $type.GetMethod('Stage',$obj).Invoke($full,@($Storage))
 [IO.File]::Delete($fixtureMod)
+if($status.Invoke($null,@())[2] -ne 'private') {throw 'Returning to standard cleared the opt-out.'}
+Invoke-ProfileAction 'resume' $null 0
+if($status.Invoke($null,@())[2] -ne 'shared' -or (Test-Path "$Storage\Sync\NoShare.txt")){throw 'Standard pack did not resume.'}
+Write-Output 'PASS automatic standard mod sharing, private extras and persistent Stop sharing'
 $requestPath=Join-Path $Storage 'Sync\Rejoin.request'
 $readyPath=Join-Path $Storage 'Sync\Rejoin.ready'
 $digestPath=Join-Path $Storage 'Sync\SteamPending.txt'
@@ -136,6 +143,8 @@ Invoke-ProfileAction 'review' $null 1
 Invoke-ProfileAction 'review' $decline 1
 Assert-NoRejoin $request
 if($status.Invoke($null,@())[0] -cne $standard -or !(Test-Path "$Storage\Sync\Pending.bin")) {throw 'Unapproved files activated.'}
+$preview=$status.Invoke($null,@())[5]
+if(!$preview.Contains('extra.txt') -or !$preview.Contains($id)) {throw 'Pending file list and digest missing from Mods.'}
 Invoke-ProfileAction 'review' $approve 0
 Assert-NoRejoin $old
 Assert-NoRejoin (New-TestReturn ([datetime]::UtcNow.Ticks) $standard)
@@ -152,6 +161,29 @@ Invoke-ProfileAction 'local' $null 0
 if($status.Invoke($null,@())[0] -cne $standard) {throw 'Local selection failed.'}
 Write-Output 'PASS launcher actions, no-ZIP sharing, consent, decline, reuse and restore'
 
+# A guest download never owns the Vortex receipt. Select a different
+# approved profile, recover the original, then repeat without Vortex.
+$startMenu=$api.GetMethod('ChooseStartMenu')
+$startMenu.Invoke($null,@('multiplayer'))
+if(![IO.File]::ReadAllText("$Storage\Sync\PlayMenu.request").StartsWith('multiplayer|')){throw 'Wrong default multiplayer request.'}
+$startMenu.Invoke($null,@('friends'))
+$arm.Invoke($null,[object[]](,$null))
+if(Test-Path "$Storage\Sync\PlayMenu.request"){throw 'Normal launch kept a stale menu request.'}
+$originalBytes=[IO.File]::ReadAllBytes("$Storage\Sync\Profiles\$id\plugins\extra.txt")
+$storedStandard=$type.GetMethod('Capture',$flags).Invoke($null,@("$Storage\plugins"))
+$storedStandard=$type.GetMethod('IncludePistol',$obj).Invoke($storedStandard,@())
+$storedStandard.GetType().GetMethod('Select',$obj).Invoke($storedStandard,@($Storage,$Game))
+[IO.File]::WriteAllText("$Storage\Sync\Vortex.txt",$id)
+Invoke-ProfileAction 'unshare' $null 0
+Invoke-ProfileAction 'restoreHost' $null 0
+if($status.Invoke($null,@())[0] -cne $id -or $status.Invoke($null,@())[2] -ne 'private'){throw 'Host switch lost the pack or the sharing opt-out.'}
+if([Convert]::ToBase64String($originalBytes) -cne [Convert]::ToBase64String([IO.File]::ReadAllBytes("$Storage\Sync\Profiles\$id\plugins\extra.txt"))){throw 'Host pack changed.'}
+[IO.File]::Delete("$Storage\Sync\Vortex.txt")
+Invoke-ProfileAction 'restoreHost' $null 0
+if($status.Invoke($null,@())[0] -cne $standard -or $status.Invoke($null,@())[1] -ne 'local'){throw 'Did not recover local pack.'}
+Invoke-ProfileAction 'resume' $null 0
+Write-Output 'PASS return from guest to hosting, stored Vortex pack, sharing preference and local fallback'
+
 # UI event ordering, with all Steam dispatches intercepted in memory.
 $flow=Join-Path $Scratch ('flow-'+[guid]::NewGuid().ToString('N').Substring(0,8))
 [void][IO.Directory]::CreateDirectory($flow)
@@ -165,7 +197,28 @@ function Test-OffscreenMode([string]$Mode) {
     & "$flow\LauncherSmoke.exe" $Launcher $Game $Mode
     if ($LASTEXITCODE) {throw "Launcher flow failed in $Mode."}
 }
+Test-OffscreenMode 'multiplayer'
+Test-OffscreenMode 'shortcut-play'
+Test-OffscreenMode 'shortcut-host'
+Test-OffscreenMode 'shortcut-friends'
+$type.GetMethod('Stage',$obj).Invoke($full,@($Storage))
+Invoke-ProfileAction 'review' $null 0
+if($status.Invoke($null,@())[0] -cne $id){throw 'Expected guest selection for host recovery.'}
+Test-OffscreenMode 'guest-play'
+if($status.Invoke($null,@())[0] -cne $id){throw 'Default Play must keep the approved guest pack.'}
+Test-OffscreenMode 'host-again'
+$type.GetMethod('Stage',$obj).Invoke($full,@($Storage))
+Invoke-ProfileAction 'review' $null 0
+if($status.Invoke($null,@())[0] -cne $id){throw 'Expected guest selection for the legacy host shortcut.'}
+Test-OffscreenMode 'shortcut-restore'
+if($status.Invoke($null,@())[0] -cne $standard -or !(Test-Path "$Storage\Sync\Profiles\$id\plugins\extra.txt")){throw 'Host action did not retain the guest pack.'}
 Test-OffscreenMode 'fast'
+Test-OffscreenMode 'second-play'
+Test-OffscreenMode 'late-play'
+Test-OffscreenMode 'second-cancel'
+Test-OffscreenMode 'repair-only'
+Test-OffscreenMode 'repair-play'
+Test-OffscreenMode 'repair-decline'
 Test-OffscreenMode 'offline'
 Test-OffscreenMode 'invalid'
 Test-OffscreenMode 'deferred'

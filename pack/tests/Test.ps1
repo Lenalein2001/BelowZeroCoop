@@ -2,7 +2,7 @@ param(
     [string]$GameDir = 'D:\SteamLibrary\steamapps\common\SubnauticaZero',
     [string]$MpDir = "$env:APPDATA\.botbenson\Subnautica Below Zero\Game",
     [string]$ScratchRoot = "$env:TEMP\CodexTaskScratch\BelowZeroCoop",
-    [string[]]$Checks = @('settings','steam','items','slots','crafting','persistence','hooks','transport','cluster','loader','bridge','nautilus','ports','managed','dependencies','plugincluster','sync','gameplay','pistol','sortbulk','workshop','autosort','custom','docks','model','survival','monosteam','monohooks','monopistol','monosortbulk','monogameplay','monoreadouts','monoworkshop','monoautosort','monocustom','monodocks','monomodel','monosurvival','readouts','startup','solo')
+    [string[]]$Checks = @('settings','vortex','monovortex','steam','items','slots','crafting','persistence','hooks','transport','cluster','loader','bridge','nautilus','ports','managed','dependencies','plugincluster','sync','gameplay','pistol','sortbulk','workshop','autosort','custom','docks','model','survival','monosteam','monohooks','monopistol','monosortbulk','monogameplay','monoreadouts','monoworkshop','monoautosort','monocustom','monodocks','monomodel','monosurvival','readouts','startup','solo')
 )
 $ErrorActionPreference = 'Stop'
 if ($Checks -contains 'sync' -and $Checks -notcontains 'artsync' -and $env:BZ_LOCAL_PISTOL_BUNDLE) {

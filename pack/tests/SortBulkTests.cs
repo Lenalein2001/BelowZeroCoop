@@ -10,29 +10,35 @@ internal static partial class Integration
     private static void SortBulkTests()
     {
         var policy = Rules.Default.With(Key.Bulk, 5);
-        Check(SortBulk.Continue(policy, policy, 4), "four more crafts after first action");
-        Check(!SortBulk.Continue(policy, policy, 5), "batch bound");
-        Check(!SortBulk.Continue(policy, policy, 0), "completed batch");
-        Check(!SortBulk.Continue(policy, null, 2), "disconnect");
-        Check(!SortBulk.Continue(policy, policy.With(Key.Bulk, 1), 2), "host change cancels");
-        Check(!SortBulk.Continue(null, null, 1), "waiting for host");
-        var host=new BatchAuthority.Batch();
-        bool Step(int n)=>host.Advance("station",TechType.Glass,policy,BatchAuthority.Marker(n));
-        Check(!Step(2) && !Step(0) && !Step(-10),"batch must start at one");
-        Check(Step(1) && Step(2) && !Step(2) && !Step(4),"server checks order and replay");
-        Check(!host.Advance("other",TechType.Glass,policy,BatchAuthority.Marker(3)) &&
-            !host.Advance("station",TechType.Titanium,policy,BatchAuthority.Marker(3)), "same recipe and station");
-        Check(!host.Advance("station",TechType.Glass,policy.With(Key.Bulk,10),BatchAuthority.Marker(3)) &&
-            !host.Advance("station",TechType.Glass,policy.With(Key.Bulk,1),BatchAuthority.Marker(1)), "changed host rules");
-        Check(Step(3) && Step(4) && Step(5) && !Step(6),"host caps repeats");
-        Check(!host.Advance("station",TechType.Glass,policy,float.NaN) &&
-            !host.Advance("station",TechType.Glass,policy,-20001.5f),"malformed ordinals");
+        Check(BatchAuthority.Requested(BatchAuthority.Marker(5),policy)==5,"one request for all five");
+        Check(BatchAuthority.Requested(BatchAuthority.Marker(6),policy)==0 &&
+            BatchAuthority.Requested(BatchAuthority.Marker(1),policy)==0 &&
+            BatchAuthority.Requested(BatchAuthority.Marker(4),null)==0 &&
+            BatchAuthority.Requested(BatchAuthority.Marker(2),policy.With(Key.Bulk,1))==0,"host cap and disconnect");
+        Check(BatchAuthority.Requested(float.NaN,policy)==0 &&
+            BatchAuthority.Requested(-20002.5f,policy)==0,"malformed quantities");
+        for(int count=2;count<=Rules.BatchLimit;++count)
+        {
+            float seconds=2.7f*count;
+            float duration=BatchAuthority.Encode(seconds,count);
+            Check(BatchAuthority.Copies(duration)==count && System.Math.Abs(duration-seconds)<.03f,"one stored job");
+            foreach (float extended in new[]{511.98f,511.984375f,512f,540f,967.3f,2901.25f})
+            {
+                var job=BatchAuthority.Encode(extended,count);
+                Check(BatchAuthority.Copies(job)==count && System.Math.Abs(job-extended)<.21f,"long stored job");
+            }
+        }
+        Check(BatchAuthority.Copies(2.7f)==1 && BatchAuthority.Copies(0)==1,"ordinary jobs");
         var cost=System.Array.AsReadOnly(new[]{new Ingredient(TechType.Quartz,1),new Ingredient(TechType.Quartz,1)});
         var stock=(Metadata.StorageContainer)System.Runtime.Serialization.FormatterServices.GetUninitializedObject(typeof(Metadata.StorageContainer));
         stock.Items=new System.Collections.Generic.List<Metadata.StorageItem> { new Metadata.StorageItem{ItemId="1",TechType=TechType.Quartz} };
         Check(!BatchAuthority.HasMaterials(stock,cost) && !BatchAuthority.HasMaterials(null,cost),"no duplicated materials");
         stock.Items.Add(new Metadata.StorageItem{ItemId="2",TechType=TechType.Quartz});
         Check(BatchAuthority.HasMaterials(stock,cost) && BatchAuthority.HasMaterials(null,null),"host inventory and creative mode");
+        Check(!BatchAuthority.HasMaterials(stock,cost,2) && BatchAuthority.HasMaterials(null,null,Rules.BatchLimit) && !BatchAuthority.HasMaterials(null,null,Rules.BatchLimit+1),
+            "scaled host cost and free craft mode");
+        Check(SortBulk.Affordable(5,cost,_=>7)==3 && SortBulk.Affordable(5,cost,_=>10)==5,
+            "combine repeated ingredients before clamping");
         Check(SortBulk.IsInput("sOrT\u200B") && !SortBulk.IsInput("SORT*") && !SortBulk.IsInput(null), "input label");
         Check(SortBulk.Destination("+Ore", TechType.Quartz, true), "seeded destination");
         Check(!SortBulk.Destination("+Ore*\u200B", TechType.Quartz, true), "private destination");

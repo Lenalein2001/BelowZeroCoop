@@ -6,7 +6,7 @@
     <BepDir>$(GameDir)\BepInEx</BepDir>
     <BepDir Condition="!Exists('$(BepDir)\core\BepInEx.dll')">$(GameDir)\BepInEx.solo</BepDir>
     <LangVersion>latest</LangVersion>
-    <Version>0.13.0</Version>
+    <Version>0.14.0</Version>
     <DebugType>none</DebugType>
     <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
     <AutomaticallyUseReferenceAssemblyPackages>false</AutomaticallyUseReferenceAssemblyPackages>

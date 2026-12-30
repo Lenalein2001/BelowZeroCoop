@@ -13,7 +13,7 @@ using TMPro;
 namespace BelowZeroReadouts;
 
 // An ordinary BZ plugin. No co-op pack, host protocol or MP assembly reference.
-[BepInPlugin("lena.bz.readouts", "PDA and vitals", "0.13.0")]
+[BepInPlugin("lena.bz.readouts", "PDA and vitals", "0.14.0")]
 [BepInDependency("com.snmodding.nautilus", "1.0.0.57")]
 [BepInProcess("SubnauticaZero.exe")]
 public sealed class Plugin : BaseUnityPlugin

@@ -46,6 +46,9 @@ function Assert-Names($Suffix) {
 foreach ($name in $names) { Move-Item -LiteralPath "$game\$name" -Destination "$base\$name.saved" }
 [IO.File]::WriteAllText($dll,'coop')
 Switch-Fixture Coop
+[void][IO.Directory]::CreateDirectory("$game\BepInEx\plugins")
+Switch-Fixture Coop
+if ([IO.Directory]::Exists("$game\BepInEx")) { throw 'Empty destination still blocks a stock MP guest.' }
 Reject-Fixture Solo 'Missing solo backup*'
 if ([IO.File]::Exists($backup) -or [IO.File]::ReadAllText($dll) -ne 'coop') { throw 'Incorrect stock MP handling' }
 [IO.File]::WriteAllText($dll,'solo')

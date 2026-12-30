@@ -1,3 +1,4 @@
+using Vector3 = UnityEngine.Vector3;
 using System;
 using System.Collections.Generic;
 using System.IO;
@@ -12,6 +13,8 @@ using Subnautica.Network.Models.WorldEntity.DynamicEntityComponents.Shared;
 using Subnautica.Server.Processors.Vehicle;
 using BelowZeroMods;
 using Models = Subnautica.Network.Models.WorldEntity.DynamicEntityComponents;
+using MultiplayerBuilder = Subnautica.Client.Multiplayer.Constructing.Builder;
+using UnityObject = UnityEngine.Object;
 using Subnautica.Network.Core;
 
 internal static partial class Integration
@@ -89,11 +92,16 @@ internal static partial class Integration
             case "ports": SmallPortsTests(); break;
             case "sync": SyncTest("host"); break;
             case "steamsync": SyncTest("steamhost"); break;
+            case "vortex": VortexTests(); ScannerIntegrationTests(); LegacyIntegrationTests(); ExtraIntegrationTests(); MonitorTests(); break;
             case "steammismatch": SyncTest("steammismatch"); break;
             case "steamdownload": SyncTest("steamdownload"); break;
             case "steamrestart": SyncTest("steamrestart"); break;
             case "artsync": SyncTest("arthost"); break;
             case "bootstrap": SyncTest("bootstrap"); break;
+            case "declinemods":
+            case "expiremods":
+            case "leaveoffer":
+            case "steamdecline": SyncTest(mode); break;
             case "interrupt": SyncTest("interrupt"); break;
             case "damaged": SyncTest("damaged"); break;
             case "download": SyncTest("download"); break;
@@ -122,6 +130,21 @@ internal static partial class Integration
         var baseline = Rules.Default;
         Check(Rules.MenuOrder.OrderBy(t=>(int)t).SequenceEqual((Key[])Enum.GetValues(typeof(Key))) &&
             Rules.Options.Length==Rules.MenuOrder.Length,"all settings have exactly one menu control");
+        Check(Rules.Sections.All(s=>s.Keys.Length>0 && s.Keys.Length<=10) && Rules.Sections.Select(s=>s.Title).Distinct().Count()==Rules.Sections.Length,
+            "each settings category has a unique name and at most ten controls");
+        Check(!Rules.VisibleInSolo(Key.MapReadout) && !Rules.VisibleInSolo(Key.SteamJoin) && Rules.VisibleInSolo(Key.Pistol),
+            "only multiplayer shows map and Steam rules");
+        var oldThirteen=baseline.With(Key.Fog,0).With(Key.Coordinates,0).Serialize().Split(new[]{"MapReadout="},StringSplitOptions.None)[0];
+        var migrated=Rules.Parse(oldThirteen);
+        Check(migrated[Key.Fog]==0 && migrated[Key.Coordinates]==0 && migrated[Key.MapReadout]==1 && migrated[Key.MapFriends]==1,
+            "preserve map choices while enabling the new position and team overlay");
+        Check(Rules.Parse(oldThirteen+"MapFriends=1")==null,"reject a partial map upgrade");
+        Check(CoopMap.Location(new Vector3(10,-153,-42),"twistyBridges").Contains("153 m deep") &&
+            CoopMap.Name("twistyBridges")=="Twisty Bridges" && CoopMap.Name("glacial_basin")=="Glacial Basin",
+            "persistent biome, depth and coordinates");
+        Check(CoopMap.Project(new Vector3(10,-153,-42),2,out var loc) && loc.x==5 && loc.y==-21 &&
+            !CoopMap.Project(Vector3.zero,0,out _) && !CoopMap.Project(new Vector3(float.NaN,0,1),2,out _),
+            "map zoom tracks the native XZ projection and rejects invalid positions");
         var old = baseline.Serialize().Split(new[]{"Cruise="}, StringSplitOptions.None)[0];
         Check(Rules.Parse(old)?.Serialize() == baseline.Serialize(), "0.1.0 config upgrade");
         var oldTwo = baseline.Serialize().Split(new[]{"QuickStore="}, StringSplitOptions.None)[0];
@@ -146,6 +169,13 @@ internal static partial class Integration
         foreach (var key in (Key[])Enum.GetValues(typeof(Key)))
         {
             var spec = Rules.Options[(int)key];
+            Check(!String.IsNullOrWhiteSpace(spec.Description) && spec.Description != spec.Label &&
+                spec.Description.Length<=88 && spec.Description.IndexOfAny(new[]{'|','\n','\r'})<0 &&
+                (spec.Max == 1 ? spec.Limits == "" :
+                    spec.Limits.StartsWith($"{spec.Min}–{spec.Max}",StringComparison.Ordinal) &&
+                    spec.Limits.EndsWith($"Default {spec.Default}",StringComparison.Ordinal)), "usable description " + key);
+            Check(spec.Accepts(spec.Default) && spec.Min>=0 && spec.Max<=ushort.MaxValue &&
+                !spec.Accepts(spec.Min-1) && !spec.Accepts(spec.Max+1), "safe slider limits " + key);
             foreach (var n in new[] { spec.Min, spec.Max })
                 Check(Rules.Parse(baseline.With(key,n).Serialize())[key] == n, "setting bounds " + key);
         }
@@ -166,6 +196,16 @@ internal static partial class Integration
                 ticks++;
             }
             Check(tank == 0 && Math.Abs(ticks-target*10) <= 3, "jet reaches empty at expected duration");
+        }
+        Check(baseline.With(Key.Drive1,300).With(Key.Drive2,100).Drive(true,true)==3f,
+            "overlapping drive ranges use the stronger module");
+        var extremes=new GuestState(Guid.NewGuid());
+        for(int edge=0;edge<2;edge++)
+        {
+            var limit=Rules.Create(Rules.Options.Select(s=>edge==0?s.Min:s.Max).ToArray());
+            var snap=Wire.Snapshot(extremes.Nonce,edge+1,limit);
+            Check(!extremes.Receive(false,snap,0,snap.Length) && extremes.Receive(true,snap,0,snap.Length) &&
+                extremes.Value.Serialize()==limit.Serialize(),"live host range endpoints");
         }
         var state = new GuestState(Guid.NewGuid());
         var first = Wire.Snapshot(state.Nonce, 10, baseline);
@@ -449,10 +489,12 @@ internal static partial class Integration
         var settings = map.GetType("SubnauticaMap.Settings",true);
         var local = Activator.CreateInstance(settings);
         foreach (var r in new[]{ Rules.Default, Rules.Default.With(Key.Coordinates,1).With(Key.Fog,0)
-                   .With(Key.Radius,180).With(Key.FogTransparency,40), Rules.Default })
+                   .With(Key.Radius,180).With(Key.FogTransparency,40).With(Key.IconSize,140).With(Key.MapOpacity,65), Rules.Default })
         {
             MapPolicy.Apply(local,r);
             Check((int)settings.GetField("revealingDistance").GetValue(local) == r[Key.Radius], "map radius");
+            Check(Math.Abs((float)settings.GetField("iconsScale").GetValue(local)-r[Key.IconSize]/100f)<0.000001f &&
+                Math.Abs((float)settings.GetField("mapTransparency").GetValue(local)-r[Key.MapOpacity]/100f)<0.000001f,"map zoom and opacity");
             Check((bool)settings.GetField("showCoordinates").GetValue(local) == (r[Key.Coordinates] == 1), "coordinates");
             Check(Convert.ToInt32(settings.GetField("fogStyle").GetValue(local)) == 1-r[Key.Fog], "map fog");
             Check(Math.Abs((float)settings.GetField("fogTransparency").GetValue(local) - r[Key.FogTransparency]/100f) < 0.000001f, "fog transparency");
@@ -545,7 +587,8 @@ internal static partial class Integration
         AccessTools.Method(type,"Loading").Invoke(null,new object[]{restored});
         Check(restored.version==3 && restored.width==8 && restored.height==10 &&
             restored.storageLabel=="BZSortingStorage","8 by 10 before native item restore");
-        Check(mod.GetManifestResourceNames().Count(s=>s.EndsWith(".png"))==11,"solo workshop artwork");
+        Check(mod.GetManifestResourceNames().Where(s=>s.EndsWith(".png")).SequenceEqual(new[]{"BelowZeroMods.BZTechPistol.png"}),
+            "solo excludes retired icons and installed third-party assets");
         Check(Array.IndexOf(mod.GetManifestResourceNames(),"BelowZeroMods.TechPistol.mesh")>=0,"fallback for local-only pistol art");
     }
 
@@ -581,6 +624,50 @@ internal static partial class Integration
         native.PatchAll(Assembly.Load("SubnauticaMap_BZ"));
         var harmony = new Harmony("bz.tests");
         BindGamePatches(harmony);
+        CheckMultiplayerLifecycle(harmony);
+        var destroyPreview = AccessTools.Method(typeof(MultiplayerBuilder), nameof(MultiplayerBuilder.Destroy),
+            new[] { typeof(string), typeof(bool), typeof(bool) });
+        var preview = PatchProcessor.GetOriginalInstructions(destroyPreview);
+        var unload = AccessTools.Method(typeof(UnityEngine.Resources), nameof(UnityEngine.Resources.UnloadAsset));
+        var destroy = AccessTools.Method(typeof(UnityObject), nameof(UnityObject.Destroy), new[] { typeof(UnityObject) });
+        var create = PatchProcessor.GetOriginalInstructions(AccessTools.Constructor(typeof(MultiplayerBuilder),
+            new[] { typeof(TechType), typeof(string) }));
+        int setter = create.FindIndex(op => op.Calls(AccessTools.PropertySetter(typeof(MultiplayerBuilder), "GhostStructureMaterial")));
+        Check(setter > 0 && create[setter - 1].opcode == System.Reflection.Emit.OpCodes.Newobj &&
+            Equals(create[setter - 1].operand, AccessTools.Constructor(typeof(UnityEngine.Material), new[] { typeof(UnityEngine.Material) })),
+            "3.0.5 owns a runtime copy of its building preview material");
+        int slot = preview.FindIndex(op => op.Calls(unload));
+        var before = preview.Select(op => op.operand).ToArray();
+        var after = WorldLifecycle.ReleasePreview(preview).ToList();
+        Check(harmony.GetPatchedMethods().Contains(destroyPreview) && slot > 0 && after[slot].Calls(destroy) &&
+            after.Count == before.Length && after.Where((op, i) => !Equals(op.operand, before[i])).Count() == 1,
+            "only the preview material unload changes in the live builder method");
+        Check(WorldLifecycle.ReleasePreview(new[] { new CodeInstruction(System.Reflection.Emit.OpCodes.Call, unload) })
+            .Single().Calls(unload), "unrelated assets retain native unload behavior");
+        var timeline = new WeatherTimeline();
+        Check(!WorldLifecycle.CanAdvance(timeline,false,false) && timeline.GetHeadNode()==null,
+            "exiting co-op without a local forecast leaves the host event alone");
+        Check(WorldLifecycle.CanAdvance(timeline,true,false) && WorldLifecycle.CanAdvance(timeline,false,true),
+            "ordinary forecasts and scripted weather retain native simulation");
+        Check(!WorldLifecycle.CanAdvance(null,false,false), "no forecast on a torn down timeline");
+        Check(SeatruckExit.ExitClipFinished("idle", true, 0.1f), "missed exit returned to idle");
+        Check(SeatruckExit.ExitClipFinished("get_out_chair", false, 1f), "missed exit stopped on its last frame");
+        Check(!SeatruckExit.ExitClipFinished("get_out_chair", false, .99f) &&
+            !SeatruckExit.ExitClipFinished("get_out_chair", true, 2f) &&
+            !SeatruckExit.ExitClipFinished("get_out_chair", false, float.NaN) &&
+            !SeatruckExit.ExitClipFinished("get_in_chair", false, 3f),
+            "never end an unfinished, looping or unrelated animation");
+        foreach (var method in new[] {
+            AccessTools.Method(typeof(WeatherManager),"AdvanceSimulation"),
+            AccessTools.Method(typeof(CellManager),"RegisterGlobalEntity"),
+            AccessTools.Method(typeof(CellManager),"UnregisterEntity",new[]{typeof(LargeWorldEntity)}),
+            AccessTools.Method(typeof(LargeWorldStreamer),"OnGlobalRootLoaded"),
+            AccessTools.Method(typeof(LargeWorldStreamer),"Deinitialize"),
+            AccessTools.Method(typeof(Subnautica.API.MonoBehaviours.SpawnPointComponent),"StartAutoRespawn"),
+            AccessTools.Method(typeof(Subnautica.Client.MonoBehaviours.Entity.Components.EntityVisibility),"ToggleChangeEntityPhysicsState"),
+            AccessTools.Method(typeof(MoonpoolExpansionManager),"StartGetupSequence"),
+            AccessTools.Method(typeof(Subnautica.Server.Core.ServerListener),"OnNetworkLatencyUpdate") })
+            Check(method != null && harmony.GetPatchedMethods().Contains(method), "world lifecycle hook " + method);
         Check(harmony.GetPatchedMethods().Count() > 24, "coverage");
         Check(AccessTools.Method(typeof(SpriteManager), nameof(SpriteManager.Get),
             new[] { typeof(SpriteManager.Group), typeof(string), typeof(UnityEngine.Sprite) }) != null, "deferred icon target");

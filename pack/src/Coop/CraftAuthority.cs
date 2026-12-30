@@ -38,6 +38,8 @@ internal static class CraftAuthority
             if (known(m.Unlock)) flags |= 1 << (m.Id - Modules.Drive1);
         foreach (var entry in Workshop.Entries)
             if (known(entry.Unlock)) flags |= 1 << (entry.Id - Modules.Drive1);
+        foreach (var entry in MonitorItems.Entries)
+            if (known(entry.Unlock)) flags |= 1 << (entry.Id - Modules.Drive1);
         return flags;
     }
 
@@ -52,7 +54,7 @@ internal static class CraftAuthority
         var craft = packet.Component.GetComponent<Metadata.Crafter>();
         if (craft!=null && !BatchAuthority.Accept(profile,packet.UniqueId,construction,craft)) return false;
         var type=craft?.CraftingTechType ?? TechType.None;
-        if (Workshop.IsLocker(type)) return false;
+        if (Workshop.IsLocker(type) || MonitorItems.IsScreen(type)) return false;
         if (type==Workshop.Pistol && (!profile.IsFullConnected || Runtime.Current?[Key.Pistol]!=1)) return false;
         var module = Modules.Lookup(type) ?? Workshop.Lookup(type);
         if (module == null) return true;
@@ -60,6 +62,7 @@ internal static class CraftAuthority
             packet.UniqueId != construction.UniqueId ||
             !Server.Instance.Logices.Interact.IsBlockedByPlayer(profile.UniqueId, construction.UniqueId) ||
             !Allowed(module, construction.TechType, profile.InventoryItems, permissions)) return false;
+        if (BatchAuthority.Copies(craft.CraftingDuration)>1) return true;
         craft.CraftingDuration = construction.TechType==TechType.Fabricator ?
             SurvivalOptions.Duration(Module.CraftSeconds,Runtime.Current) : Module.CraftSeconds;
         craft.CraftingStartTime = 0;
@@ -68,7 +71,7 @@ internal static class CraftAuthority
 
     internal static bool CanMake(Module module, TechType station, Metadata.StorageContainer inventory, bool requiresCost)
     {
-        if (Workshop.IsLocker(module.Id) || module.Id==Workshop.Pistol && station!=TechType.Fabricator) return false;
+        if (Workshop.IsLocker(module.Id) || MonitorItems.IsScreen(module.Id) || module.Id==Workshop.Pistol && station!=TechType.Fabricator) return false;
         if (module.Workbench ? station != TechType.Workbench :
             station != TechType.Fabricator && station != TechType.SeaTruckFabricatorModule &&
             station != TechType.BaseUpgradeConsole) return false;
@@ -79,6 +82,6 @@ internal static class CraftAuthority
         return true;
     }
 
-    internal static bool CanBuild(TechType id) => Workshop.IsLocker(id) &&
+    internal static bool CanBuild(TechType id) => (Workshop.IsLocker(id) || MonitorItems.IsScreen(id)) &&
         (permissions & (1 << (id-Modules.Drive1)))!=0;
 }

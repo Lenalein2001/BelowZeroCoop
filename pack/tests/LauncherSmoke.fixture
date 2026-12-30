@@ -121,10 +121,22 @@ public static class LauncherSmoke
         var type=app.GetType("CoopWindow",true);
         var unified=app.GetType("Unified",true);
         bool setup=mode.StartsWith("setup-");
+        bool repair=mode.StartsWith("repair-");
         updateResponse=mode=="offline" || mode=="fast"?"unavailable":mode=="invalid"?"invalid":"current";
-        network=setup?10:0;
-        approveNetwork=mode!="setup-decline";
-        unified.GetField("ShortcutStart",shared).SetValue(null,mode=="fast" || mode=="cancel" || mode=="setup-play");
+        network=setup?10:repair?12:0;
+        approveNetwork=mode!="setup-decline" && mode!="repair-decline";
+        string shortcut=mode=="shortcut-host" || mode=="shortcut-restore"?"--host":
+            mode=="shortcut-friends"?"--friends":mode=="shortcut-play"?"--play":null;
+        string role=shortcut=="--host"?"host":shortcut=="--friends"?"friends":shortcut=="--play"?"multiplayer":null;
+        if(role!=null)
+        {
+            var parse=unified.GetMethod("MenuArgument",shared);
+            if((string)parse.Invoke(null,new object[]{new[]{shortcut}})!=role ||
+                parse.Invoke(null,new object[]{new[]{shortcut,"unexpected"}})!=null)
+                throw new Exception("Invalid menu switch behavior.");
+        }
+        unified.GetField("ShortcutMenu",shared).SetValue(null,role);
+        unified.GetField("ShortcutStart",shared).SetValue(null,role!=null || mode=="fast" || mode=="cancel" || mode=="setup-play" || mode=="repair-play" || mode=="repair-decline");
         bool resume=mode.StartsWith("resume");
         bool existing=mode=="resume-known";
         unified.GetField("ResumeStart",shared).SetValue(null,resume && !existing);
@@ -174,6 +186,17 @@ public static class LauncherSmoke
                 if(mode=="cancel")Click(play);
                 poll.Invoke(form,null);
             }
+            if(mode=="second-play" || mode=="late-play" || mode=="second-cancel")
+            {
+                if(calls!=0 || !play.Enabled)throw new Exception("Initial launcher is not preparing.");
+                signal.Set();
+                if(mode!="late-play")
+                {
+                    poll.Invoke(form,null);
+                    if(play.Text!="&Cancel automatic start")throw new Exception("Shortcut was lost during setup.");
+                    if(mode=="second-cancel")Click(play);
+                }
+            }
             Pump(form);
             if(checks!=(resume?0:1))
                 throw new Exception("Wrong startup update count for "+mode+" "+checks);
@@ -193,9 +216,13 @@ public static class LauncherSmoke
                 var button=(Button)type.GetField("files",instance).GetValue(form);
                 if(calls!=0 || !button.Enabled || button.Text!="Choose game &folder" || play.Text!="&Try again")
                     throw new Exception("No way to retry with another Steam folder.");
+                var hint=(Label)type.GetField("hint",instance).GetValue(form);
+                var visible=typeof(Control).GetMethod("GetState",instance);
+                if(button.Bounds.IntersectsWith(hint.Bounds) && (bool)visible.Invoke(hint,new object[]{2}))
+                    throw new Exception("The setup hint overlaps Choose game folder.");
                 Click(button);
                 Pump(form);
-                if(calls!=0 || !button.Enabled || button.Text!="&Open mods folder" || play.Text!="&Play Below Zero")
+                if(calls!=0 || !button.Enabled || button.Text!="&Open mods folder" || play.Text!="&Play multiplayer")
                     throw new Exception("Could not recover with the correct Steam folder.");
             }
             if(setup)
@@ -205,11 +232,35 @@ public static class LauncherSmoke
                     throw new Exception("NetBird must wait for an explicit choice.");
                 Click(play);
                 Pump(form);
-                if(networkPrompts!=1 || play.Text!=(approveNetwork?"&Play Below Zero":text))
+                if(networkPrompts!=1 || play.Text!=(approveNetwork?"&Play multiplayer":text))
                     throw new Exception("Unexpected result from NetBird setup.");
+            }
+            if(repair)
+            {
+                var button=(Button)type.GetField("repair",instance).GetValue(form);
+                if(!button.Enabled || networkPrompts!=0 || calls!=0)
+                    throw new Exception("NetBird repair must wait for an explicit choice.");
+                Click(button);
+                Pump(form);
+                if(networkPrompts!=1 || (approveNetwork && network!=0))throw new Exception("Network repair result.");
             }
             if(mode=="cancel")
             {
+                var tabs=(Button[])type.GetField("tabs",instance).GetValue(form);
+                var page=type.GetField("page",instance);
+                Click(tabs[1]);
+                if((int)page.GetValue(form)!=1 || form.AcceptButton!=null || calls!=0)
+                    throw new Exception("Mods page must never start the game.");
+                Click(tabs[2]);
+                if((int)page.GetValue(form)!=2 || form.AcceptButton!=null || calls!=0)
+                    throw new Exception("Setup page must never start the game.");
+                Click((Button)type.GetField("rescan",instance).GetValue(form));
+                Pump(form);
+                if((int)page.GetValue(form)!=1 || form.AcceptButton!=null || calls!=0)
+                    throw new Exception("Rescan should open the Mods results.");
+                Click(tabs[0]);
+                if((int)page.GetValue(form)!=0 || form.AcceptButton!=play)
+                    throw new Exception("Play tab did not restore the primary action.");
                 game=true;
                 poll.Invoke(form,null);
                 game=false;
@@ -225,11 +276,46 @@ public static class LauncherSmoke
                         throw new Exception("Button size "+c.Text);
                 }
             }
-            int expected=mode=="fast" || mode=="resume-known" || mode=="setup-play" || update || consent ? 1 : 0;
+            bool choose=mode=="multiplayer" || mode=="guest-play" || mode=="host-again";
+            string menuPath=Path.Combine(sync,"PlayMenu.request");
+            string current=Path.Combine(sync,"Current.txt");
+            if(choose)
+            {
+                if(calls!=0 || !play.Enabled || play.Text!="&Play multiplayer" || form.AcceptButton!=play)
+                    throw new Exception("Missing shared Play action.");
+                var own=(Button)type.GetField("useMine",instance).GetValue(form);
+                var shown=typeof(Control).GetMethod("GetState",instance);
+                bool guest=mode!="multiplayer";
+                if((bool)shown.Invoke(own,new object[]{2})!=guest)
+                    throw new Exception("Restore action should only appear for the guest pack.");
+                if(mode=="host-again")
+                {
+                    if(!own.Enabled)throw new Exception("Missing profile recovery.");
+                    Click(own);
+                    Pump(form);
+                    if(File.Exists(current) || calls!=0 || File.Exists(menuPath) || !play.Enabled)
+                        throw new Exception("Restoring my pack must not launch or leave the guest pack selected.");
+                }
+                string selected=mode=="guest-play"?File.ReadAllText(current):null;
+                Click(play);
+                Click(play);
+                if(selected!=null && File.ReadAllText(current)!=selected)
+                    throw new Exception("Play replaced the selected guest pack.");
+            }
+            if(mode=="shortcut-restore" && File.Exists(current))
+                throw new Exception("Explicit --host did not restore the host's own mods.");
+            int expected=role!=null || choose || mode=="fast" || mode=="resume-known" || mode=="setup-play" || mode=="repair-play" ||
+                mode=="second-play" || mode=="late-play" || update || consent ? 1 : 0;
+            if(expected==1 && !resume)
+            {
+                if(!File.Exists(menuPath) || !File.ReadAllText(menuPath).StartsWith((role??"multiplayer")+"|",StringComparison.Ordinal))
+                    throw new Exception("Wrong menu selected for "+mode);
+                File.Delete(menuPath);
+            }
             int prompts=mode=="resume-decline" || consent ? 1 : 0;
             poll.Invoke(form,null);
             Pump(form);
-            if(calls!=expected || reviews!=prompts || File.Exists(Path.Combine(sync,"Rejoin.ready"))!=(expected==1 && resume))
+            if(calls!=expected || reviews!=prompts || File.Exists(menuPath) || File.Exists(Path.Combine(sync,"Rejoin.ready"))!=(expected==1 && resume))
                 throw new Exception("Incorrect "+mode+" state: dispatch="+calls+", reviews="+reviews+", "+detail.Text);
             if(mode=="resume-decline" && (!File.Exists(Path.Combine(sync,"Pending.bin")) || play.Enabled))
                 throw new Exception("Decline did not preserve the pending download.");
